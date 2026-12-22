@@ -107,3 +107,10 @@ fieldset > .check, .confirm .check { white-space: normal; }
 .job-ready::before { background: var(--warning); }
 /* There is no output before a run is confirmed. */
 main:has(.confirm) :is(.output, #output-title) { display: none; }
+
+/* The pop-up behind "Security updates" */
+button.severity { padding: 0; border: 0; background: none; color: inherit; font-weight: 400; white-space: nowrap; text-decoration: underline dotted var(--muted); text-underline-offset: 4px; }
+.severity-list { position: fixed; inset: auto; margin: 0; width: 420px; max-width: calc(100vw - 16px); overflow: auto; padding: 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); box-shadow: 0 6px 24px #0004; }
+.severity-list p { display: flex; justify-content: space-between; gap: 16px; margin: 0; }
+.severity-list h3 { margin: 14px 0 4px; font-size: 14px; font-weight: 400; }
+.severity-list ul { margin: 0; padding-left: 18px; }

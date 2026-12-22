@@ -1,4 +1,4 @@
-{% macro severity(level) %}<span class="badge sev-{{ level if level in ('critical', 'important', 'moderate', 'low') else 'low' }}">{{ level|capitalize }}</span>{% endmacro %}
+{% macro severity(level) %}<span class="badge sev-{{ level if level in ('critical', 'important', 'moderate', 'low') else 'low' }}">{{ "Not rated" if level == "none" else level|capitalize }}</span>{% endmacro %}
 {% macro csrf(login) %}<input type="hidden" name="csrf_token" value="{{ login.csrf_token }}">{% endmacro %}
 {% macro online(node) %}{% if node.online is none %}<span class="state unknown">Not checked</span>{% elif node.online %}<span class="state on">Online</span>{% else %}<span class="state off">Offline</span>{% endif %}{% endmacro %}
 {% macro when(value) %}{% if value %}<time datetime="{{ value.isoformat() }}" title="{{ value|time }}">{{ value|age }}</time>{% else %}Never{% endif %}{% endmacro %}

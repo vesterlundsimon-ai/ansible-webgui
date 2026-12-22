@@ -8,7 +8,7 @@ from app import scheduler, worker
 from app.db import transaction
 from app.jobs import claim_check, enqueue, finish, recover
 from app.models import Job, JobKind, JobStatus, Node, Role
-from app.results import HostResult, store_results, sync_inventory
+from app.results import HostResult, sort_advisories, store_results, sync_inventory
 
 
 @pytest.fixture
@@ -88,6 +88,24 @@ def test_node_page(mock_servers, log_in_as):
     html = browser.get(f"/nodes/{node_id}").text
     assert "CVE-2099-" in html and "Status check" in html and "Schedule" in html
     assert browser.get("/nodes/9999").status_code == 404
+
+
+def test_severity_list_is_grouped_with_the_worst_first(log_in_as):
+    advisories = [
+        {"id": f"RLSA-{n}", "severity": severity, "title": f"{severity.capitalize()}: <b>{n}"}
+        for n, severity in enumerate(["low", "none", "important", "critical", "important"])
+    ]
+    with transaction() as session:
+        session.add(Node(name="web01", security_advisories=5, worst_severity="critical"))
+    with transaction() as session:
+        node = session.scalars(select(Node)).one()
+        node.advisories = sort_advisories(advisories)
+    html = log_in_as(Role.VIEWER).get("/nodes/1/severity").text
+    levels = re.findall(r"</span>|>(Critical|Important|Low|Not rated)</span>(\d)", html)
+    assert [level for level in levels if level[0]] == [
+        ("Critical", "1"), ("Important", "2"), ("Low", "1"), ("Not rated", "1"),
+    ]  # fmt: skip
+    assert "<b>" not in html and "&lt;b&gt;2" in html
 
 
 def test_unknown_is_never_shown_as_up_to_date(log_in_as):

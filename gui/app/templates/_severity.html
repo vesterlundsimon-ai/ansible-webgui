@@ -1,0 +1,7 @@
+{% import '_macros.html' as m with context %}
+<p><strong>{{ node.name }}</strong> <a href="/nodes/{{ node.id }}">CVEs and versions</a></p>
+{% for level, advisories in levels %}
+<h3>{{ m.severity(level) }}{{ advisories|length }}</h3>
+<ul>{% for a in advisories %}<li>{{ a.title|replace(level|capitalize ~ ": ", "") or a.id }}{% if a.title %} <span class="mono muted">{{ a.id }}</span>{% endif %}</li>{% endfor %}</ul>
+{% else %}<p>No security updates are listed any more.</p>
+{% endfor %}

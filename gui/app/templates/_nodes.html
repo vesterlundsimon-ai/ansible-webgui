@@ -1,5 +1,5 @@
 {% import '_macros.html' as m with context %}
-<div id="nodes" hx-get="/" hx-include="#filters" hx-trigger="every {{ 3 if checking else 30 }}s" hx-swap="outerHTML">
+<div id="nodes" hx-get="/" hx-include="#filters" hx-trigger="every {{ 3 if checking else 30 }}s" hx-swap="outerHTML" hx-disinherit="*">
   {% if problem %}<p class="alert" role="alert">{{ problem }}</p>{% endif %}
   <dl class="summary" aria-label="All servers">
     <div><dt>Servers</dt><dd>{{ summary.total }}</dd></div>
@@ -22,7 +22,7 @@
     <tr>
       <td><a href="/nodes/{{ n.id }}">{{ n.name }}</a><div class="muted small">{{ n.groups|join(", ") }}</div></td>
       <td>{{ m.online(n) }}{% for note in v.notes if note != "Offline" %}<div class="note">{{ note }}</div>{% endfor %}</td>
-      <td>{% if n.security_advisories is none %}Unknown{% elif n.security_advisories %}{{ m.severity(n.worst_severity) }} {{ n.security_advisories }}{% else %}None listed{% endif %}</td>
+      <td>{% if n.security_advisories is none %}Unknown{% elif n.security_advisories %}<button class="severity" popovertarget="severity-{{ n.id }}" aria-label="{{ n.name }}: {{ n.security_advisories }} security updates. Show them by severity">{{ m.severity(n.worst_severity) }}{{ n.security_advisories }}</button><div class="severity-list" id="severity-{{ n.id }}" popover hx-get="/nodes/{{ n.id }}/severity" hx-trigger="toggle once">Loading</div>{% else %}None listed{% endif %}</td>
       <td class="num">{{ "Unknown" if n.pending_updates is none else n.pending_updates }}</td>
       <td>{% if n.reboot_required is none %}Unknown{% elif n.reboot_required %}<strong>Needed</strong>{% else %}No{% endif %}</td>
       <td>{% if n.os_name %}{{ n.os_name|replace("Red Hat Enterprise Linux", "RHEL")|replace("Rocky Linux", "Rocky") }} {{ n.os_version }}{% else %}Unknown{% endif %}</td>

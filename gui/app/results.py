@@ -73,15 +73,21 @@ def _store_status(node: Node, result: HostResult) -> None:
     node.security_advisories = None if advisories is None else len(advisories)
     node.worst_severity = worst_severity(advisories or [])
     node.updates = updates or []
-    node.advisories = sorted(
-        advisories or [], key=lambda a: (-SEVERITY_RANK.get(a["severity"], 0), a["id"])
-    )
+    node.advisories = sort_advisories(advisories or [])
     node.updates_error = status["updates_error"]
     node.repo_warnings = status["repo_warnings"]
     node.newest_advisory_at = _parse_time(status["newest_advisory"])
     reasons = status["reboot_reasons"]
     node.reboot_required = None if reasons is None else bool(reasons)
     node.reboot_reasons = reasons or []
+
+
+def sort_advisories(advisories: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Worst first, with every severity together."""
+    return sorted(
+        advisories,
+        key=lambda a: (-SEVERITY_RANK.get(a["severity"], 0), a["severity"], a["id"]),
+    )
 
 
 def worst_severity(advisories: list[dict[str, Any]]) -> str | None:

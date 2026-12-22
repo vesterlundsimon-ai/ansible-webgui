@@ -7,11 +7,12 @@ from sqlalchemy import select, text
 from app import security
 from app.cli import set_admin
 from app.db import transaction
-from app.models import AuditEvent, Job, LoginSession, Playbook, Role, User, now
+from app.models import AuditEvent, Job, LoginSession, Node, Playbook, Role, User, now
 
 PAGES = {
     "/": Role.VIEWER,
     "/account": Role.VIEWER,
+    "/nodes/1/severity": Role.VIEWER,
     "/playbooks": Role.VIEWER,
     "/playbooks/ping.yml": Role.OPERATOR,
     "/jobs": Role.VIEWER,
@@ -44,6 +45,7 @@ ACTIONS = {
 @pytest.fixture
 def one_job():
     with transaction() as session:
+        session.add(Node(name="web01"))
         session.add(Playbook(name="ping.yml", title="Ping", description="", hosts="all"))
         session.add(Job(kind="playbook", status="ready", playbook="ping.yml", source="x"))
 

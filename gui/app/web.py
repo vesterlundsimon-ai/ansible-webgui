@@ -3,6 +3,8 @@
 import re
 import secrets
 from datetime import datetime, timedelta
+from itertools import groupby
+from operator import itemgetter
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
@@ -341,6 +343,17 @@ def show_node(request: Request, session: Database, login: Viewer, node_id: int) 
         .limit(20)
     ).all()
     return render(request, "node.html", login, view=dashboard.view(node), history=history)
+
+
+@app.get("/nodes/{node_id}/severity")
+def show_severity(request: Request, session: Database, login: Viewer, node_id: int) -> HTMLResponse:
+    """The security updates of one server, grouped, for the pop-up on the dashboard."""
+    node = session.get(Node, node_id, options=[undefer(Node.advisories)])
+    if node is None or not node.active:
+        raise HTTPException(404, "This server isn't in the inventory.")
+    # They are stored with the worst first.
+    levels = [(level, list(of)) for level, of in groupby(node.advisories, itemgetter("severity"))]
+    return render(request, "_severity.html", login, node=node, levels=levels)
 
 
 # --- Playbooks ---------------------------------------------------------------
