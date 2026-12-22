@@ -6,3 +6,10 @@
 {% macro job_status(job) %}<span class="state job-{{ job.status }}">{% if job.status == "queued" and job.start_at and not job.started_at %}Planned for {{ job.start_at|time }}{% else %}{{ status_labels[job.status] }}{% endif %}</span>{% endmacro %}
 {% macro weeks(n) %}{{ "week" if n == 1 else n ~ " weeks" }}{% endmacro %}
 {% macro mode(job) %}{% if job.options %}Patching{% elif job.check_mode %}Check mode{% else %}<strong>Real run</strong>{% endif %}{% endmacro %}
+{% macro nav(path, label) %}{% set here = request.url.path %}<a href="{{ path }}"{% if here == path or (path != "/" and here.startswith(path)) or (path == "/" and here.startswith("/nodes")) %} aria-current="page"{% endif %}>{{ label }}</a>{% endmacro %}
+{% macro os(node) %}{% if node.os_name %}{{ node.os_name|replace("Red Hat Enterprise Linux", "RHEL")|replace("Rocky Linux", "Rocky") }} {{ node.os_version }}{% else %}Unknown{% endif %}{% endmacro %}
+{% macro severity_name(level) %}{{ "not rated" if level == "none" else level }}{% endmacro %}
+{% macro advisories(levels) %}{% for level, items in levels %}
+<h3>{{ severity(level) }}{{ items|length }}</h3>
+<ul>{% for a in items %}<li>{{ a.title|replace(level|capitalize ~ ": ", "") or a.id }}{% if a.title %} <span class="mono muted">{{ a.id }}</span>{% endif %}</li>{% endfor %}</ul>
+{% endfor %}{% endmacro %}

@@ -19,7 +19,18 @@ def mock_servers(settings):
 
 
 def names(html):
-    return re.findall(r'<a href="/nodes/\d+">([^<]+)</a>', html)
+    """The servers on the board or in the table, in order."""
+    return re.findall(r'class="name"[^>]*>([^<]+)<', html)
+
+
+def columns(html):
+    """The servers in each column of the board."""
+    sections = re.findall(r'<section class="column .*?</section>', html, re.S)
+    return {re.search(r"</span> ([^<]+)</h2>", s)[1]: names(s) for s in sections}
+
+
+def detail(html):
+    return re.search(r'aria-label="Details of ([^"]+)"', html)[1]
 
 
 def status(**changes):
@@ -56,7 +67,7 @@ def store(results, kind=JobKind.COLLECT):
 
 
 def test_all_mock_servers_are_shown(mock_servers, log_in_as):
-    html = log_in_as(Role.VIEWER).get("/").text
+    html = log_in_as(Role.VIEWER).get("/?layout=table").text
     assert len(names(html)) == 26
     assert "Mock data" in html
     order = re.findall(r"sev-(\w+)", html)
@@ -64,9 +75,34 @@ def test_all_mock_servers_are_shown(mock_servers, log_in_as):
     assert order == sorted(order, key=rank.get) and {"critical", "low"} <= set(order)
 
 
+def test_board_puts_every_server_in_one_column(mock_servers, log_in_as):
+    board = columns(log_in_as(Role.VIEWER).get("/").text)
+    assert list(board) == [
+        "Critical", "Important", "Moderate or low", "Not known", "No security updates",
+    ]  # fmt: skip
+    assert [len(servers) for servers in board.values()] == [5, 4, 9, 4, 4]
+    assert "mock-app05" in board["Not known"]
+
+
+def test_board_shows_the_details_of_the_chosen_server(mock_servers, log_in_as):
+    browser = log_in_as(Role.OPERATOR)
+    page = browser.get("/").text
+    # The worst server until someone chooses, and that isn't kept as a choice.
+    assert detail(page) == columns(page)["Critical"][0] and 'type="hidden" form=' not in page
+    chosen = re.search(r'id="server-(\d+)"[^>]*>\s*<strong class="name">mock-web01<', page)[1]
+    page = browser.get(f"/?selected={chosen}").text
+    assert detail(page) == "mock-web01" and f'name="selected" value="{chosen}">' in page
+    assert f"/nodes/{chosen}" in page and "/patch?host=mock-web01" in page
+    # A filter that hides the chosen server also hides its details.
+    assert detail(browser.get(f"/?selected={chosen}&group=database").text) != "mock-web01"
+    assert detail(browser.get("/?selected=x").text)
+    viewer = log_in_as(Role.VIEWER).get("/").text
+    assert "All details" in viewer and "/patch" not in viewer
+
+
 def test_filters(mock_servers, log_in_as):
     browser = log_in_as(Role.VIEWER)
-    rhel = names(browser.get("/?group=rhel8&sort=name").text)
+    rhel = names(browser.get("/?group=rhel8&sort=name&layout=table").text)
     assert rhel == sorted(rhel) and len(rhel) == 6
     assert names(browser.get("/?search=WEB01").text) == ["mock-web01"]
     attention = names(browser.get("/?attention=true").text)
@@ -118,8 +154,15 @@ def test_unknown_is_never_shown_as_up_to_date(log_in_as):
         ]
     )
     browser = log_in_as(Role.VIEWER)
-    assert names(browser.get("/").text) == ["unregistered", "low", "patched"]
-    assert names(browser.get("/?sort=updates").text) == ["unregistered", "low", "patched"]
+    assert names(browser.get("/?layout=table").text) == ["unregistered", "low", "patched"]
+    assert names(browser.get("/?sort=updates&layout=table").text) == [
+        "unregistered", "low", "patched",
+    ]  # fmt: skip
+    assert columns(browser.get("/").text) == {
+        "Moderate or low": ["low"],
+        "Not known": ["unregistered"],
+        "No security updates": ["patched"],
+    }
     with transaction() as session:
         node = session.scalars(select(Node).where(Node.name == "unregistered")).one()
         assert node.pending_updates is None and node.security_advisories is None
@@ -156,7 +199,7 @@ def test_ping_changes_only_online_status():
 def test_removed_server_is_hidden(log_in_as):
     store([HostResult("a", "ok", status=status()), HostResult("b", "ok", status=status())])
     store([HostResult("a", "ok", status=status())])
-    assert names(log_in_as(Role.VIEWER).get("/").text) == ["a"]
+    assert names(log_in_as(Role.VIEWER).get("/?layout=table").text) == ["a"]
 
 
 def test_text_from_servers_is_escaped(log_in_as):

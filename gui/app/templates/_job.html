@@ -33,18 +33,23 @@
     {% for warning in warnings %}<p class="alert">{{ warning }}</p>{% endfor %}
     {% if job.options %}
     <p>Services can restart while updates are installed. Servers marked “Reboot” are offline for a few minutes. Make a snapshot or backup first, because updates can't be undone from here.</p>
-    <div class="table-wrap"><table>
-      <thead><tr><th>Batch</th><th>Server</th><th>What happens</th><th>Reboot</th></tr></thead>
-      <tbody>
-      {% for item in hosts %}{% set p = item.plan %}
-      <tr><td>{{ item.batch + 1 }}</td><td>{{ item.node.name }}</td>
-        <td>{% if p.installs %}<details><summary>Install {{ p.installs|length }} package{{ "s" if p.installs|length != 1 }}</summary><ul class="mono">{% for package in p.installs %}<li>{{ package }}</li>{% endfor %}</ul></details>{% else %}Nothing to install{% endif %}
+    <ol class="steps">
+    {% for batch, items in hosts|groupby("batch") %}
+      <li>
+        <h3>Batch {{ batch + 1 }}</h3>
+        <p class="muted">{% if hosts|length == items|length %}The only batch.{% elif loop.first %}The rest wait for it.{% else %}Only if batch {{ batch }} succeeds.{% endif %}</p>
+        {% for item in items %}{% set p = item.plan %}
+        <div class="step">
+          <strong class="name">{{ item.node.name }}</strong> <span class="muted">{{ m.os(item.node) }}</span>
+          {% if p.installs %}<details><summary>Install {{ p.installs|length }} package{{ "s" if p.installs|length != 1 }}</summary><ul class="mono">{% for package in p.installs %}<li>{{ package }}</li>{% endfor %}</ul></details>{% else %}<div>Nothing to install</div>{% endif %}
           {% if p.removes %}<div class="note">Removes {{ p.removes|join(", ") }}</div>{% endif %}
-          {% for warning in p.warnings %}<div class="note">{{ warning }}</div>{% endfor %}</td>
-        <td>{% if p.reboot %}<strong>Reboot</strong><div class="muted small">{{ p.reboot_reasons|join(", ") }}</div>{% elif p.reboot_reasons %}Needed later{% else %}Not needed{% endif %}</td></tr>
-      {% endfor %}
-      </tbody>
-    </table></div>
+          {% for warning in p.warnings %}<div class="note">{{ warning }}</div>{% endfor %}
+          {% if p.reboot %}<div class="reboot">Reboot <span class="small">for {{ p.reboot_reasons|join(", ") }}</span></div>{% else %}<div>{{ "Reboot needed later" if p.reboot_reasons else "No reboot" }}</div>{% endif %}
+        </div>
+        {% endfor %}
+      </li>
+    {% endfor %}
+    </ol>
     {% else %}
     <ul class="choices mono">{% for item in hosts %}<li>{{ item.node.name }}{% if item.node.online is false %} <span class="muted">(offline)</span>{% endif %}</li>{% endfor %}</ul>
     {% endif %}

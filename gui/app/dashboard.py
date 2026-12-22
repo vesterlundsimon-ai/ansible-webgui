@@ -3,6 +3,9 @@
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import timedelta
+from itertools import groupby
+from operator import itemgetter
+from typing import Any
 
 from app.config import get_settings
 from app.models import SEVERITY_RANK, Node, now
@@ -16,6 +19,15 @@ SORTS = {
     "updates": "Pending updates",
     "checked": "Oldest check",
 }
+LAYOUTS = {"board": "Board", "table": "Table"}
+# The columns of the board, with the levels that belong in each.
+COLUMNS = {
+    "critical": ("Critical", {6}),
+    "important": ("Important", {5}),
+    "moderate": ("Moderate or low", {3, 2}),
+    "unknown": ("Not known", {4}),
+    "clear": ("No security updates", {1, 0}),
+}
 
 
 @dataclass
@@ -28,6 +40,18 @@ class NodeView:
     @property
     def needs_attention(self) -> bool:
         return self.level > 0
+
+    @property
+    def severities(self) -> list[tuple[str, list[dict[str, Any]]]]:
+        """The security updates of each severity. They are stored with the worst first."""
+        return [(s, list(of)) for s, of in groupby(self.node.advisories, itemgetter("severity"))]
+
+
+@dataclass
+class Column:
+    key: str
+    label: str
+    views: list[NodeView]
 
 
 def view(node: Node) -> NodeView:
@@ -89,6 +113,15 @@ def select_views(
                 ),
             )
     return sorted(chosen, key=lambda v: (-v.level, -(v.node.security_advisories or 0), v.node.name))
+
+
+def board(views: list[NodeView]) -> list[Column]:
+    """Divide the servers over the columns, in the order they came. Empty columns are left out."""
+    columns = [
+        Column(key, label, [v for v in views if v.level in levels])
+        for key, (label, levels) in COLUMNS.items()
+    ]
+    return [column for column in columns if column.views]
 
 
 def summary(views: list[NodeView]) -> dict[str, int]:

@@ -4,8 +4,6 @@ import re
 import secrets
 from collections import Counter
 from datetime import date, datetime, timedelta
-from itertools import groupby
-from operator import itemgetter
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
@@ -129,7 +127,8 @@ async def protect(request: Request, call_next) -> Response:
         response = await call_next(request)
     response.headers["Content-Security-Policy"] = (
         "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
-        "connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+        "font-src 'self'; connect-src 'self'; form-action 'self'; "
+        "base-uri 'none'; frame-ancestors 'none'"
     )
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "same-origin"
@@ -278,11 +277,19 @@ def show_dashboard(
     search: str = "",
     attention: bool = False,
     sort: str = "severity",
+    layout: str = "board",
+    selected: str = "",
 ) -> HTMLResponse:
-    nodes = session.scalars(select(Node).where(Node.active)).all()
+    """The board or the table. `selected` is the server whose details stand beside the board."""
+    query = select(Node).where(Node.active).options(undefer(Node.advisories))
+    nodes = session.scalars(query).all()
     views = [dashboard.view(node) for node in nodes]
     groups = sorted({name for node in nodes for name in node.groups})
     sort = sort if sort in dashboard.SORTS else "severity"
+    layout = layout if layout in dashboard.LAYOUTS else "board"
+    chosen = dashboard.select_views(views, group, search, attention, sort)
+    columns = dashboard.board(chosen)
+    picked = next((v for v in chosen if str(v.node.id) == selected), None)
     # The Back button makes htmx ask for the page again, and then it needs all of it.
     partial = (
         "hx-request" in request.headers and "hx-history-restore-request" not in request.headers
@@ -292,11 +299,22 @@ def show_dashboard(
         request,
         template,
         login,
-        views=dashboard.select_views(views, group, search, attention, sort),
+        views=chosen,
+        columns=columns,
+        picked=picked,
+        detail=picked or (columns[0].views[0] if columns else None),
         summary=dashboard.summary(views),
         groups=groups,
         sorts=dashboard.SORTS,
-        filters={"group": group, "search": search, "attention": attention, "sort": sort},
+        layouts=dashboard.LAYOUTS,
+        filters={
+            "group": group,
+            "search": search,
+            "attention": attention,
+            "sort": sort,
+            "layout": layout,
+        },
+        partial=partial,
         checking=open_check(session),
         problem=checking_problem(session),
     )
@@ -353,12 +371,11 @@ def show_node(request: Request, session: Database, login: Viewer, node_id: int) 
 
 @app.get("/nodes/{node_id}/severity")
 def show_severity(request: Request, session: Database, login: Viewer, node_id: int) -> HTMLResponse:
-    """The security updates of one server, grouped, for the pop-up on the dashboard."""
+    """The security updates of one server, grouped, for the pop-up in the table."""
     node = session.get(Node, node_id, options=[undefer(Node.advisories)])
     if node is None or not node.active:
         raise HTTPException(404, "This server isn't in the inventory.")
-    # They are stored with the worst first.
-    levels = [(level, list(of)) for level, of in groupby(node.advisories, itemgetter("severity"))]
+    levels = dashboard.view(node).severities
     return render(request, "_severity.html", login, node=node, levels=levels)
 
 

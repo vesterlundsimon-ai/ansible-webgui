@@ -1,38 +1,12 @@
 {% import '_macros.html' as m with context %}
+{% if partial %}{% include "_headline.html" %}{% endif %}
 <div id="nodes" hx-get="/" hx-include="#filters" hx-trigger="every {{ 3 if checking else 30 }}s" hx-swap="outerHTML" hx-disinherit="*">
   {% if problem %}<p class="alert" role="alert">{{ problem }}</p>{% endif %}
-  <dl class="summary" aria-label="All servers">
-    <div><dt>Servers</dt><dd>{{ summary.total }}</dd></div>
-    <div><dt>Need attention</dt><dd>{{ summary.attention }}</dd></div>
-    <div><dt>Missing critical updates</dt><dd>{{ summary.critical }}</dd></div>
-    <div><dt>Offline</dt><dd>{{ summary.offline }}</dd></div>
-    <div><dt>Incomplete data</dt><dd>{{ summary.unknown }}</dd></div>
-    <div><dt>Reboot needed</dt><dd>{{ summary.reboot }}</dd></div>
-  </dl>
-  <p class="muted" role="status">Showing {{ views|length }} of {{ summary.total }} servers.{% if checking %} A check is running.{% endif %}</p>
-  {% if views %}
-  <div class="table-wrap">
-  <table>
-    <thead><tr>
-      <th>Server</th><th>Status</th><th>Security updates</th><th class="num">Pending updates</th>
-      <th>Reboot</th><th>OS</th><th>Kernel</th><th>Last check</th>
-    </tr></thead>
-    <tbody>
-    {% for v in views %}{% set n = v.node %}
-    <tr>
-      <td><a href="/nodes/{{ n.id }}">{{ n.name }}</a><div class="muted small">{{ n.groups|join(", ") }}</div></td>
-      <td>{{ m.online(n) }}{% for note in v.notes if note != "Offline" %}<div class="note">{{ note }}</div>{% endfor %}</td>
-      <td>{% if n.security_advisories is none %}Unknown{% elif n.security_advisories %}<button class="severity" popovertarget="severity-{{ n.id }}" aria-label="{{ n.name }}: {{ n.security_advisories }} security updates. Show them by severity">{{ m.severity(n.worst_severity) }}{{ n.security_advisories }}</button><div class="severity-list" id="severity-{{ n.id }}" popover hx-get="/nodes/{{ n.id }}/severity" hx-trigger="toggle once">Loading</div>{% else %}None listed{% endif %}</td>
-      <td class="num">{{ "Unknown" if n.pending_updates is none else n.pending_updates }}</td>
-      <td>{% if n.reboot_required is none %}Unknown{% elif n.reboot_required %}<strong>Needed</strong>{% else %}No{% endif %}</td>
-      <td>{% if n.os_name %}{{ n.os_name|replace("Red Hat Enterprise Linux", "RHEL")|replace("Rocky Linux", "Rocky") }} {{ n.os_version }}{% else %}Unknown{% endif %}</td>
-      <td class="mono">{{ n.kernel or "Unknown" }}</td>
-      <td>{{ m.when(n.last_check_at) }}</td>
-    </tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  </div>
+  <p class="muted" role="status">Showing {{ views|length }} of {{ summary.total }}. In total, {{ summary.attention }} need{{ "s" if summary.attention == 1 }} attention, {{ summary.offline }} {{ "is" if summary.offline == 1 else "are" }} offline, {{ summary.unknown }} {{ "has" if summary.unknown == 1 else "have" }} incomplete data and {{ summary.reboot }} need{{ "s" if summary.reboot == 1 }} a reboot.{% if checking %} A check is running.{% endif %}</p>
+  {% if views and filters.layout == "table" %}
+  {% include "_table.html" %}
+  {% elif views %}
+  {% include "_board.html" %}
   {% elif summary.total %}
   <p class="empty">No servers match these filters.</p>
   {% else %}

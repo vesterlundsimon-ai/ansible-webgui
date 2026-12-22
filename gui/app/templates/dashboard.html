@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block main %}
 <div class="title-row">
-  <h1>Servers</h1>
+  {% include "_headline.html" %}
   {% if can_operate %}
   <form method="post" action="/check">{{ m.csrf(login) }}<button>Check all now</button></form>
   {% endif %}
@@ -18,6 +18,11 @@
   <label>Sort by
     <select name="sort">
       {% for key, label in sorts.items() %}<option value="{{ key }}"{% if key == filters.sort %} selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>View
+    <select name="layout">
+      {% for key, label in layouts.items() %}<option value="{{ key }}"{% if key == filters.layout %} selected{% endif %}>{{ label }}</option>{% endfor %}
     </select>
   </label>
   <label class="check"><input type="checkbox" name="attention" value="true"{% if filters.attention %} checked{% endif %}> Needs attention only</label>

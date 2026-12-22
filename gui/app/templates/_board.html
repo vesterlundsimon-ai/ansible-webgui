@@ -1,0 +1,39 @@
+{# Choosing a server asks for the page again, with the filters and that server. #}
+<div class="board" hx-target="#nodes" hx-swap="outerHTML" hx-push-url="true">
+  {% if picked %}<input type="hidden" form="filters" name="selected" value="{{ picked.node.id }}">{% endif %}
+  <div class="columns">
+  {% for column in columns %}
+    <section class="column {{ column.key }}{% if column.views|length > 12 %} full{% elif column.views|length > 6 %} wide{% endif %}">
+      <h2><span>{{ column.views|length }}</span> {{ column.label }}</h2>
+      <div class="tiles">
+      {% for v in column.views %}{% set n = v.node %}
+        <button class="tile" id="server-{{ n.id }}" form="filters" name="selected" value="{{ n.id }}" hx-get="/" hx-include="#filters"{% if v == detail %} aria-current="true"{% endif %}>
+          <strong class="name">{{ n.name }}</strong>
+          {% if v.notes %}<span class="note">{{ v.notes|join(", ") }}</span>{% endif %}
+          {% if n.pending_updates is not none %}<span>{{ n.pending_updates or "No" }} update{{ "s" if n.pending_updates != 1 }}{% if n.reboot_required %}, reboot{% endif %}</span>{% elif n.reboot_required %}<span>Reboot needed</span>{% endif %}
+          {% if filters.sort == "checked" and n.last_check_at %}<span>Checked {{ m.when(n.last_check_at)|lower }}</span>{% endif %}
+          {% if v.severities %}<span class="counts">{% for level, items in v.severities %}{% set count = items|length %}<span class="count {{ level }}" title="{{ count }} {{ m.severity_name(level) }}">{{ count }}<span class="hidden"> {{ m.severity_name(level) }}</span></span>{% endfor %}</span>{% endif %}
+        </button>
+      {% endfor %}
+      </div>
+    </section>
+  {% endfor %}
+  </div>
+  {% set n = detail.node %}
+  <aside class="card detail{% if picked %} picked{% endif %}" aria-label="Details of {{ n.name }}">
+    <div class="title-row"><h2>{{ n.name }}</h2><button class="link close" form="filters" name="selected" value="" hx-get="/" hx-include="#filters">Close</button></div>
+    <p>{{ m.online(n) }}{% for note in detail.notes if note != "Offline" %}<span class="note">{{ note }}</span>{% endfor %}</p>
+    {% if n.check_error or n.updates_error %}<p class="alert">{{ n.check_error or n.updates_error }}</p>{% endif %}
+    <div class="inline">{% if can_operate %}<a class="button" href="/patch?host={{ n.name|urlencode }}">Patch this server</a>{% endif %}<a class="button secondary" href="/nodes/{{ n.id }}">All details</a></div>
+    <div class="detail-list">
+      {{ m.advisories(detail.severities) or ("Security updates are unknown." if n.security_advisories is none else "No security updates are listed.") }}
+    </div>
+    <dl>
+      <div><dt>Updates in total</dt><dd>{{ "Unknown" if n.pending_updates is none else n.pending_updates }}</dd></div>
+      <div><dt>Reboot</dt><dd>{% if n.reboot_required is none %}Unknown{% elif n.reboot_required %}<strong>Needed</strong> after updates to {{ n.reboot_reasons|join(", ") }}{% else %}Not needed{% endif %}</dd></div>
+      <div><dt>System</dt><dd>{{ m.os(n) }}, kernel {{ n.kernel or "unknown" }}</dd></div>
+      <div><dt>Groups</dt><dd>{{ n.groups|join(", ") or "None" }}</dd></div>
+      <div><dt>Last check</dt><dd>{{ m.when(n.last_check_at) }}</dd></div>
+    </dl>
+  </aside>
+</div>
