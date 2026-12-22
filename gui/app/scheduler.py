@@ -8,11 +8,17 @@ from sqlalchemy.exc import OperationalError
 
 from app.config import get_settings
 from app.db import transaction
-from app.jobs import clean_up, enqueue_if_due
+from app.jobs import clean_up, enqueue, enqueue_if_due
 from app.models import JobKind
 
 log = logging.getLogger("scheduler")
 TICK_SECONDS = 15
+
+
+def start() -> None:
+    """Check everything once at startup, so that a changed DATA_MODE shows at once."""
+    with transaction() as session:
+        enqueue(session, JobKind.COLLECT)
 
 
 def tick() -> None:
@@ -30,8 +36,12 @@ def main() -> None:
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
     log.info("Scheduler started")
+    started = False
     while not stop.is_set():
         try:
+            if not started:
+                start()
+                started = True
             tick()
         except OperationalError as exc:
             log.warning("Database not reachable, retrying: %s", exc.orig)

@@ -6,7 +6,7 @@ from sqlalchemy import delete, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from app.models import Job, JobKind, JobStatus, LoginFailure, LoginSession, now
+from app.models import Job, JobKind, JobStatus, LoginFailure, LoginSession, Node, now
 
 
 def enqueue(session: Session, kind: JobKind, requested_by: str | None = None) -> bool:
@@ -29,6 +29,16 @@ def enqueue_if_due(session: Session, kind: JobKind, interval_seconds: int) -> bo
     if last and now() - last < timedelta(seconds=interval_seconds):
         return False
     return enqueue(session, kind)
+
+
+def enqueue_for_new_nodes(session: Session) -> bool:
+    """Don't let a newly added server wait hours for the next scheduled full check."""
+    never_tried = select(Node.id).where(
+        Node.active, Node.last_check_at.is_(None), Node.check_error.is_(None)
+    )
+    if session.scalar(never_tried.limit(1)) is None:
+        return False
+    return enqueue(session, JobKind.COLLECT)
 
 
 def claim_next(session: Session) -> Job | None:

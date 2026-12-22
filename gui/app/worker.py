@@ -11,7 +11,7 @@ from sqlalchemy.exc import OperationalError
 
 from app.config import Settings, get_settings
 from app.db import transaction
-from app.jobs import claim_next, finish, mark_interrupted
+from app.jobs import claim_next, enqueue_for_new_nodes, finish, mark_interrupted
 from app.mock import mock_results
 from app.models import JobKind
 from app.results import store_results, sync_inventory
@@ -35,6 +35,8 @@ def run_job(settings: Settings, job_id: int, kind: JobKind) -> None:
         results = run_check(settings, kind, hosts, cancelled=stop.is_set)
     with transaction() as session:
         store_results(session, job_id, kind, results)
+        if kind == JobKind.PING:
+            enqueue_for_new_nodes(session)
 
 
 def work_once(settings: Settings) -> bool:

@@ -1,3 +1,4 @@
+import dataclasses
 import re
 
 import pytest
@@ -167,6 +168,39 @@ def test_scheduler_waits_for_the_interval():
     scheduler.tick()
     with transaction() as session:
         assert session.scalar(count) == 3  # Only the online check is due again.
+
+
+def test_switching_from_mock_to_live_does_not_wait_for_the_interval(
+    mock_servers, settings, monkeypatch, log_in_as
+):
+    live = dataclasses.replace(settings, mock_data=False)
+    monkeypatch.setattr(worker, "read_inventory", lambda _: {"real01": ["rocky9"]})
+    monkeypatch.setattr(
+        worker, "run_check", lambda *_, **__: [HostResult("real01", "ok", status=status())]
+    )
+    scheduler.start()
+    while worker.work_once(live):
+        pass
+    assert names(log_in_as(Role.VIEWER).get("/").text) == ["real01"]
+    with transaction() as session:
+        assert session.scalar(select(Node.last_check_at).where(Node.name == "real01"))
+
+
+def test_new_server_gets_a_full_check_after_the_next_ping(settings, monkeypatch):
+    monkeypatch.setattr(worker, "read_inventory", lambda _: {"mock-app05": [], "mock-web01": []})
+    kinds = select(Job.kind).order_by(Job.id)
+    with transaction() as session:
+        enqueue(session, JobKind.PING)
+    while worker.work_once(settings):
+        pass
+    with transaction() as session:
+        assert session.scalars(kinds).all() == ["ping", "collect"]
+        # An offline server has been tried too, so it doesn't cause a check every time.
+        enqueue(session, JobKind.PING)
+    while worker.work_once(settings):
+        pass
+    with transaction() as session:
+        assert session.scalars(kinds).all() == ["ping", "collect", "ping"]
 
 
 def test_old_jobs_and_sessions_are_removed(log_in_as):
