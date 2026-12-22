@@ -289,7 +289,7 @@ systemctl daemon-reload
 | What you see | What to check |
 | --- | --- |
 | The service doesn't start | `journalctl -u ansible-webgui -n 50` |
-| "bind source path does not exist" | The secrets exist only while the service runs. Use `systemctl start ansible-webgui`, not `docker compose up` |
+| "No such file or directory: /run/secrets/…" | The secrets exist only while the service runs. Use `systemctl start ansible-webgui`, not `docker compose up` |
 | "Permission denied" in a container | `ausearch -m AVC -ts recent`. Don't turn SELinux off |
 | "Host key verification failed" | The host key is missing from `ansible/known_hosts` or has changed. Find out why before you replace it |
 | "No dnf repositories are enabled" | On RHEL, run `subscription-manager status` on that server |

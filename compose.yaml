@@ -21,12 +21,11 @@ x-app-env: &app-env
   HISTORY_DAYS: ${HISTORY_DAYS:-90}
   SESSION_HOURS: ${SESSION_HOURS:-10}
 
+# In every mount below, z or Z makes Docker label the files so that SELinux lets the
+# container read them. Keep this short form: Compose silently drops the label when a
+# mount has "create_host_path: false".
 x-app-secret: &app-secret
-  type: bind
-  source: ${SECRETS_DIR:-/run/ansible-webgui}/app
-  target: /run/secrets/app
-  read_only: true
-  bind: {selinux: z, create_host_path: false}
+  ${SECRETS_DIR:-/run/ansible-webgui}/app:/run/secrets/app:ro,z
 
 services:
   proxy:
@@ -39,16 +38,8 @@ services:
     networks: [edge, front]
     tmpfs: [/tmp]
     volumes:
-      - type: bind
-        source: ./deploy/nginx.conf
-        target: /etc/nginx/conf.d/default.conf
-        read_only: true
-        bind: {selinux: Z, create_host_path: false}
-      - type: bind
-        source: ${SECRETS_DIR:-/run/ansible-webgui}/tls
-        target: /run/secrets/tls
-        read_only: true
-        bind: {selinux: Z, create_host_path: false}
+      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro,Z
+      - ${SECRETS_DIR:-/run/ansible-webgui}/tls:/run/secrets/tls:ro,Z
 
   web:
     <<: *hardening
@@ -80,16 +71,8 @@ services:
     tmpfs: [/tmp]
     volumes:
       - *app-secret
-      - type: bind
-        source: ${SECRETS_DIR:-/run/ansible-webgui}/worker
-        target: /run/secrets/worker
-        read_only: true
-        bind: {selinux: z, create_host_path: false}
-      - type: bind
-        source: ./ansible
-        target: /repo/ansible
-        read_only: true
-        bind: {selinux: z, create_host_path: false}
+      - ${SECRETS_DIR:-/run/ansible-webgui}/worker:/run/secrets/worker:ro,z
+      - ./ansible:/repo/ansible:ro,z
 
   scheduler:
     <<: *hardening
@@ -129,11 +112,7 @@ services:
     tmpfs: [/tmp, "/var/run/postgresql:uid=999,gid=999"]
     volumes:
       - db:/var/lib/postgresql/data
-      - type: bind
-        source: ${SECRETS_DIR:-/run/ansible-webgui}/db
-        target: /run/secrets/db
-        read_only: true
-        bind: {selinux: Z, create_host_path: false}
+      - ${SECRETS_DIR:-/run/ansible-webgui}/db:/run/secrets/db:ro,Z
     healthcheck:
       test: [CMD, pg_isready, -h, 127.0.0.1, -U, webgui]
       interval: 5s
