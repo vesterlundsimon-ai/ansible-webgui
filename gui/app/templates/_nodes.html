@@ -1,4 +1,4 @@
-{% import '_macros.html' as m %}
+{% import '_macros.html' as m with context %}
 <div id="nodes" hx-get="/" hx-include="#filters" hx-trigger="every {{ 3 if checking else 30 }}s" hx-swap="outerHTML">
   {% if problem %}<p class="alert" role="alert">{{ problem }}</p>{% endif %}
   <dl class="summary" aria-label="All servers">

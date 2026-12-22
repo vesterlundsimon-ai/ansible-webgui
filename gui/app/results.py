@@ -92,3 +92,19 @@ def worst_severity(advisories: list[dict[str, Any]]) -> str | None:
 
 def _parse_time(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
+
+
+def store_run(session: Session, job_id: int, stats: dict[str, dict[str, int]]) -> None:
+    """Save Ansible's recap for every server of a playbook run."""
+    for item in session.scalars(select(JobHost).where(JobHost.job_id == job_id)):
+        counts = stats.get(item.node.name)
+        item.at = now()
+        item.stats = counts
+        if not counts:
+            item.status = "skipped"
+        elif counts.get("dark"):
+            item.status = "unreachable"
+        elif counts.get("failures"):
+            item.status = "failed"
+        else:
+            item.status = "changed" if counts.get("changed") else "ok"

@@ -1,6 +1,6 @@
 ---
-# Read-only. Checks that each server answers over SSH. Supports --check.
-- name: Check that servers are online
+# Checks that each server answers over SSH. Changes nothing.
+- name: Test the connection
   hosts: all
   gather_facts: false
   tasks:

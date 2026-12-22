@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, func, text
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, false, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -18,16 +18,28 @@ class Role(StrEnum):
 
 
 class JobStatus(StrEnum):
+    # A playbook run is first prepared, so that its exact hosts can be confirmed.
+    REQUESTED = "requested"
+    PREPARING = "preparing"
+    READY = "ready"
+    EXPIRED = "expired"
+
     QUEUED = "queued"
     RUNNING = "running"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
+    CANCELLED = "cancelled"
     INTERRUPTED = "interrupted"
 
 
 class JobKind(StrEnum):
     PING = "ping"
     COLLECT = "collect"
+    PLAYBOOK = "playbook"
+
+
+# The page of a job in one of these states keeps refreshing itself.
+ACTIVE = (JobStatus.REQUESTED, JobStatus.PREPARING, JobStatus.QUEUED, JobStatus.RUNNING)
 
 
 SEVERITIES = ("critical", "important", "moderate", "low")
@@ -130,12 +142,12 @@ class Node(Base):
 class Job(Base):
     __tablename__ = "jobs"
     __table_args__ = (
-        # At most one waiting or running job of each kind.
+        # At most one waiting or running check of each kind.
         Index(
             "jobs_one_open_per_kind",
             "kind",
             unique=True,
-            postgresql_where=text("status IN ('queued', 'running')"),
+            postgresql_where=text("status IN ('queued', 'running') AND kind <> 'playbook'"),
         ),
     )
 
@@ -148,6 +160,19 @@ class Job(Base):
     started_at: Mapped[datetime | None]
     finished_at: Mapped[datetime | None]
     error: Mapped[str | None]
+
+    # The rest is used only by playbook runs.
+    playbook: Mapped[str | None]
+    check_mode: Mapped[bool] = mapped_column(default=False, server_default=false())
+    # What the user ticked: {"groups": [...], "hosts": [...]}
+    selection: Mapped[dict[str, Any] | None]
+    # SHA-256 of the whole Ansible folder at confirmation. The run stops if it differs.
+    digest: Mapped[str | None]
+    # The playbook as it was, for the history.
+    source: Mapped[str | None] = mapped_column(deferred=True)
+    confirmed_at: Mapped[datetime | None]
+    cancelled_by: Mapped[str | None]
+
     hosts: Mapped[list["JobHost"]] = relationship(
         back_populates="job", cascade="all, delete-orphan", passive_deletes=True
     )
@@ -161,5 +186,44 @@ class JobHost(Base):
     node_id: Mapped[int] = mapped_column(ForeignKey("nodes.id", ondelete="CASCADE"), index=True)
     status: Mapped[str]
     message: Mapped[str] = mapped_column(default="")
+    # Ansible's own counts: ok, changed, failures, ...
+    stats: Mapped[dict[str, Any] | None]
     at: Mapped[datetime] = mapped_column(default=now)
+    node: Mapped[Node] = relationship()
     job: Mapped[Job] = relationship(back_populates="hosts")
+
+
+class HostLock(Base):
+    """While a row exists, no other playbook run can start on that server."""
+
+    __tablename__ = "host_locks"
+
+    # The primary key is what makes two locks on one server impossible.
+    node_id: Mapped[int] = mapped_column(
+        ForeignKey("nodes.id", ondelete="CASCADE"), primary_key=True, autoincrement=False
+    )
+    job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id"), index=True)
+    locked_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class JobOutput(Base):
+    __tablename__ = "job_output"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), index=True)
+    text: Mapped[str]
+
+
+class Playbook(Base):
+    """What the worker found in ansible/playbooks. The web container can't read that folder."""
+
+    __tablename__ = "playbooks"
+
+    name: Mapped[str] = mapped_column(primary_key=True)
+    title: Mapped[str]
+    description: Mapped[str]
+    hosts: Mapped[str]
+    # Things to know before running it, such as tasks that ignore check mode.
+    warnings: Mapped[list[str]] = mapped_column(default=list)
+    # Why it can't run from the GUI, or null.
+    problem: Mapped[str | None]

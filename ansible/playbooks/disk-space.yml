@@ -1,0 +1,32 @@
+---
+# Shows how full each file system is, and fails on servers where one is over 90%.
+# Changes nothing.
+- name: Report disk space
+  hosts: all
+  gather_facts: false
+  vars:
+    disk_limit_percent: 90
+    disk_usage: >-
+      {%- set usage = {} -%}
+      {%- for mount in ansible_facts.mounts if mount.size_total | default(0) > 0 -%}
+      {%- set used = 100 * (mount.size_total - mount.size_available) / mount.size_total -%}
+      {%- set _ = usage.update({mount.mount: used | round | int}) -%}
+      {%- endfor -%}
+      {{ usage }}
+    disk_too_full: >-
+      {{ disk_usage | dict2items | selectattr('value', '>', disk_limit_percent | int)
+         | map(attribute='key') | list }}
+  tasks:
+    - name: Read file system sizes
+      ansible.builtin.setup:
+        gather_subset: ["!all", "!min", mounts]
+
+    - name: Show how full each file system is, in percent
+      ansible.builtin.debug:
+        var: disk_usage
+
+    - name: Fail when a file system is too full
+      ansible.builtin.assert:
+        that: disk_too_full | length == 0
+        fail_msg: "Over {{ disk_limit_percent }}% full: {{ disk_too_full | join(', ') }}"
+        quiet: true

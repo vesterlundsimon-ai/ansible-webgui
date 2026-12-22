@@ -62,8 +62,8 @@
   <thead><tr><th>Time</th><th>Job</th><th>Started by</th><th>Result</th></tr></thead>
   <tbody>
   {% for item, job in history %}
-  <tr><td>{{ item.at|time }}</td><td>Status check</td><td>{{ job.requested_by or "Schedule" }}</td>
-  <td>{{ {"ok": "Succeeded", "failed": "Failed", "unreachable": "Offline"}[item.status] }}{% if item.message %}<div class="muted small">{{ item.message }}</div>{% endif %}</td></tr>
+  <tr><td>{{ item.at|time }}</td><td>{% if job.kind == "playbook" %}<a href="/jobs/{{ job.id }}">{{ job.playbook }}</a>{% if job.check_mode %} <span class="muted">(check mode)</span>{% endif %}{% else %}Status check{% endif %}</td><td>{{ job.requested_by or "Schedule" }}</td>
+  <td>{{ m.host_result(item.status) }}{% if item.message %}<div class="muted small">{{ item.message }}</div>{% endif %}</td></tr>
   {% endfor %}
   </tbody>
 </table></div>

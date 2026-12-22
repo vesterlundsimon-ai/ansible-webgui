@@ -1,4 +1,5 @@
 ---
+# webgui: hidden
 # Read-only. Collects the data behind the dashboard. Supports --check.
 # The only thing it touches on a server is the dnf metadata cache.
 - name: Collect node status

@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Job {{ job.id }}{% endblock %}
+{% block main %}
+<p><a href="/jobs">History</a></p>
+<h1>{{ job.playbook }}</h1>
+{% include "_job.html" %}
+{% if can_operate %}
+<h2 id="output-title">Output</h2>
+<pre class="output" id="output" tabindex="0" aria-label="Output"><span hx-get="/jobs/{{ job.id }}/output?after=0" hx-trigger="load" hx-swap="outerHTML"></span></pre>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Playbooks{% endblock %}
+{% block main %}
+<h1>Playbooks</h1>
+{% if playbooks %}
+<div class="table-wrap"><table>
+  <thead><tr><th>Playbook</th><th>Runs on</th><th></th></tr></thead>
+  <tbody>
+  {% for p in playbooks %}
+  <tr>
+    <td><strong>{{ p.title }}</strong> <span class="mono muted">{{ p.name }}</span>
+      {% if p.description %}<div>{{ p.description }}</div>{% endif %}
+      {% for warning in p.warnings %}<div class="note">{{ warning }}</div>{% endfor %}
+      {% if p.problem %}<div class="note">Can't run from here. {{ p.problem }}</div>{% endif %}</td>
+    <td class="mono">{{ p.hosts }}</td>
+    <td>{% if can_operate and not p.problem %}<a class="button" href="/playbooks/{{ p.name }}">Choose servers</a>{% endif %}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p class="empty">No playbooks found yet. They are read from <code>ansible/playbooks</code> every few minutes.</p>
+{% endif %}
+{% endblock %}

@@ -30,28 +30,6 @@ def module():
     return loaded
 
 
-@pytest.fixture
-def live(settings, tmp_path):
-    """Settings for a temporary Ansible folder with the real playbooks."""
-
-    def make(inventory: str):
-        folder = tmp_path / "ansible"
-        (folder / "inventory").mkdir(parents=True, exist_ok=True)
-        for name in ("playbooks", "library", "ansible.cfg"):
-            if not (folder / name).exists():
-                (folder / name).symlink_to(ROOT / "ansible" / name)
-        (folder / "inventory/hosts.yml").write_text(inventory)
-        return dataclasses.replace(
-            settings,
-            mock_data=False,
-            ansible_dir=folder,
-            ssh_key_file=tmp_path / "ssh_key",
-            vault_password_file=tmp_path / "vault",
-        )
-
-    return make
-
-
 def test_inventories_parse(settings):
     mock = read_inventory(settings)
     assert len(mock) == 26 and all(name.startswith("mock-") for name in mock)
@@ -110,7 +88,7 @@ def test_check_playbooks_stay_read_only():
                 assert set(task) - {"name", "timeout"} <= allowed
 
 
-@pytest.mark.parametrize("name", ["ping", "collect", "bootstrap"])
+@pytest.mark.parametrize("name", ["ping", "collect", "bootstrap", "disk-space", "time-sync"])
 def test_playbook_syntax(name):
     folder = ROOT / "ansible"
     subprocess.run(

@@ -1,4 +1,5 @@
 ---
+# webgui: hidden
 # Run once per server, from the worker container. See "Connect a server" in
 # README.md. It needs an existing login with sudo on the server.
 #

@@ -19,6 +19,8 @@ class Settings:
     ping_interval: int
     collect_interval: int
     history_days: int
+    parallel_runs: int
+    run_timeout: int
     session_hours: int
     timezone: ZoneInfo
 
@@ -64,6 +66,8 @@ def get_settings() -> Settings:
         ping_interval=_minutes("PING_INTERVAL_MINUTES", 5),
         collect_interval=_minutes("COLLECT_INTERVAL_MINUTES", 360),
         history_days=int(os.environ.get("HISTORY_DAYS", 90)),
+        parallel_runs=max(1, int(os.environ.get("PARALLEL_RUNS", 3))),
+        run_timeout=_minutes("RUN_TIMEOUT_MINUTES", 120),
         session_hours=int(os.environ.get("SESSION_HOURS", 10)),
         timezone=ZoneInfo(os.environ.get("TIMEZONE") or "UTC"),
     )

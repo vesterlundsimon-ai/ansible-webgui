@@ -20,6 +20,8 @@ x-app-env: &app-env
   COLLECT_INTERVAL_MINUTES: ${COLLECT_INTERVAL_MINUTES:-360}
   HISTORY_DAYS: ${HISTORY_DAYS:-90}
   SESSION_HOURS: ${SESSION_HOURS:-10}
+  PARALLEL_RUNS: ${PARALLEL_RUNS:-3}
+  RUN_TIMEOUT_MINUTES: ${RUN_TIMEOUT_MINUTES:-120}
 
 # In every mount below, z or Z makes Docker label the files so that SELinux lets the
 # container read them. Keep this short form: Compose silently drops the label when a

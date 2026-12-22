@@ -1,10 +1,13 @@
-"""Runs the read-only playbooks with ansible-runner. Imported only by the worker."""
+"""Runs playbooks with ansible-runner. Imported only by the worker."""
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any
 
 import ansible_runner
@@ -13,10 +16,13 @@ from app.config import Settings
 from app.models import JobKind
 from app.results import HostResult
 
-# A fixed list. Nothing that a user enters can choose what runs here.
+# A fixed list for the checks. Nothing that a user enters can choose what runs here.
 PLAYBOOKS = {JobKind.PING: "ping.yml", JobKind.COLLECT: "collect.yml"}
 JOB_TIMEOUT = {JobKind.PING: 240, JobKind.COLLECT: 3600}
 MAX_MESSAGE = 500
+# Host names go on the command line, where these characters have no special meaning.
+HOST_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
 class RunFailed(Exception):
@@ -25,6 +31,7 @@ class RunFailed(Exception):
 
 def ansible_environment(settings: Settings) -> dict[str, str]:
     env = {
+        "ANSIBLE_NOCOLOR": "1",
         "ANSIBLE_CONFIG": str(settings.ansible_dir / "ansible.cfg"),
         "ANSIBLE_PRIVATE_KEY_FILE": str(settings.ssh_key_file),
         "ANSIBLE_SSH_COMMON_ARGS": f"-o UserKnownHostsFile={settings.ansible_dir}/known_hosts",
@@ -48,19 +55,29 @@ def mask_secrets(text: str, settings: Settings) -> str:
     return text
 
 
-def read_inventory(settings: Settings) -> dict[str, list[str]]:
-    """Return every host with its groups. Host variables are never kept."""
+def _ansible(settings: Settings, *command: str) -> str:
     process = subprocess.run(  # noqa: S603
-        ["ansible-inventory", "-i", str(settings.inventory), "--list"],  # noqa: S607
+        command,
+        cwd=settings.ansible_dir,
         capture_output=True,
         text=True,
         timeout=60,
         check=False,
+        stdin=subprocess.DEVNULL,
         env={**os.environ, **ansible_environment(settings)},
     )
     if process.returncode:
-        raise RunFailed("The inventory could not be read: " + _tidy(process.stderr, settings))
-    return parse_inventory(json.loads(process.stdout))
+        raise RunFailed(_tidy(process.stderr or process.stdout, settings))
+    return process.stdout
+
+
+def read_inventory(settings: Settings) -> dict[str, list[str]]:
+    """Return every host with its groups. Host variables are never kept."""
+    try:
+        output = _ansible(settings, "ansible-inventory", "-i", str(settings.inventory), "--list")
+    except RunFailed as exc:
+        raise RunFailed(f"The inventory could not be read: {exc}") from None
+    return parse_inventory(json.loads(output))
 
 
 def parse_inventory(data: dict[str, Any]) -> dict[str, list[str]]:
@@ -131,3 +148,98 @@ def result_from_event(event: dict[str, Any]) -> HostResult | None:
 def _tidy(text: str, settings: Settings) -> str:
     text = " ".join(mask_secrets(text, settings).split())
     return text if len(text) <= MAX_MESSAGE else text[: MAX_MESSAGE - 1] + "…"
+
+
+# --- Playbook runs -----------------------------------------------------------
+
+
+@dataclass
+class RunResult:
+    """status is ansible-runner's own word: successful, failed, timeout, canceled or error."""
+
+    status: str
+    stats: dict[str, dict[str, int]] = field(default_factory=dict)
+
+
+def list_target_hosts(settings: Settings, playbook: str, limit: list[str]) -> list[str]:
+    """Ask Ansible which of the chosen hosts this playbook would run on."""
+    for host in limit:
+        if not HOST_NAME.fullmatch(host):
+            raise RunFailed(f"The host name {host!r} has characters that the GUI doesn't accept.")
+    if not limit:
+        # An empty --limit would mean every server.
+        raise RunFailed("No servers were chosen.")
+    output = _ansible(
+        settings, "ansible-playbook", "-i", str(settings.inventory),
+        "--limit", ",".join(limit), "--list-hosts", f"playbooks/{playbook}",
+    )  # fmt: skip
+    hosts = parse_list_hosts(output)
+    if unexpected := hosts - set(limit):
+        raise RunFailed(f"Ansible chose servers that were not selected: {sorted(unexpected)}")
+    return sorted(hosts)
+
+
+def parse_list_hosts(output: str) -> set[str]:
+    hosts, in_list = set(), False
+    for line in output.splitlines():
+        if re.fullmatch(r"    hosts \(\d+\):", line):
+            in_list = True
+        elif in_list and re.fullmatch(r"      \S+", line):
+            hosts.add(line.strip())
+        else:
+            in_list = False
+    return hosts
+
+
+def run_playbook(
+    settings: Settings,
+    playbook: str,
+    hosts: list[str],
+    check_mode: bool,
+    on_output: Callable[[str], None],
+    cancelled: Callable[[], bool],
+) -> RunResult:
+    """Run a playbook on exactly these hosts. settings.ansible_dir must be a snapshot."""
+    if not hosts:
+        raise RunFailed("No servers were chosen.")
+    stats: dict[str, dict[str, int]] = {}
+
+    def on_event(event: dict[str, Any]) -> bool:
+        if text := event.get("stdout"):
+            on_output(clean_output(text, settings))
+        if event.get("event") == "playbook_on_stats":
+            stats.update(stats_by_host(event["event_data"]))
+        return False  # Don't write the event to disk.
+
+    with tempfile.TemporaryDirectory(prefix="run-") as workdir:
+        run = ansible_runner.run(
+            private_data_dir=workdir,
+            project_dir=str(settings.ansible_dir),
+            playbook=f"playbooks/{playbook}",
+            inventory=str(settings.inventory),
+            limit=",".join(hosts),
+            cmdline="--check" if check_mode else None,
+            envvars=ansible_environment(settings),
+            settings={"job_timeout": settings.run_timeout, "pexpect_timeout": 1},
+            event_handler=on_event,
+            cancel_callback=cancelled,
+            quiet=True,
+        )
+    return RunResult(run.status, stats)
+
+
+def stats_by_host(data: dict[str, Any]) -> dict[str, dict[str, int]]:
+    result: dict[str, dict[str, int]] = {}
+    for key in ("ok", "changed", "failures", "dark", "skipped", "rescued", "ignored"):
+        for host, count in (data.get(key) or {}).items():
+            result.setdefault(host, {})[key] = count
+    return result
+
+
+def clean_output(text: str, settings: Settings) -> str:
+    text = ANSI.sub("", text).replace("\r\n", "\n").replace("\r", "\n").replace("\0", "")
+    return mask_secrets(text, settings)
+
+
+def snapshot_settings(settings: Settings, folder: Path) -> Settings:
+    return replace(settings, ansible_dir=folder)

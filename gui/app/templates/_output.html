@@ -1,0 +1,1 @@
+{% for chunk in chunks %}{{ chunk.text }}{% endfor %}{% if active %}<span hx-get="/jobs/{{ job_id }}/output?after={{ last }}" hx-trigger="load delay:1s" hx-swap="outerHTML"></span>{% endif %}

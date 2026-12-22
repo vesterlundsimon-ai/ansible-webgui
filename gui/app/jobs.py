@@ -2,20 +2,39 @@
 
 from datetime import timedelta
 
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from app.models import Job, JobKind, JobStatus, LoginFailure, LoginSession, Node, now
+from app.models import (
+    HostLock,
+    Job,
+    JobHost,
+    JobKind,
+    JobStatus,
+    LoginFailure,
+    LoginSession,
+    Node,
+    now,
+)
+
+CHECKS = (JobKind.PING, JobKind.COLLECT)
+CONFIRM_WITHIN = timedelta(minutes=15)
+# Any constant works. It makes workers choose runs one after the other.
+CLAIM_LOCK = 7_201_001
+
+
+# --- Status checks -----------------------------------------------------------
 
 
 def enqueue(session: Session, kind: JobKind, requested_by: str | None = None) -> bool:
-    """Queue a job. Returns False when one of this kind is already waiting or running."""
+    """Queue a check. Returns False when one of this kind is already waiting or running."""
     statement = (
         insert(Job)
         .values(kind=kind, status=JobStatus.QUEUED, requested_by=requested_by, created_at=now())
         .on_conflict_do_nothing(
-            index_elements=["kind"], index_where=text("status IN ('queued', 'running')")
+            index_elements=["kind"],
+            index_where=text("status IN ('queued', 'running') AND kind <> 'playbook'"),
         )
         .returning(Job.id)
     )
@@ -41,43 +60,129 @@ def enqueue_for_new_nodes(session: Session) -> bool:
     return enqueue(session, JobKind.COLLECT)
 
 
-def claim_next(session: Session) -> Job | None:
+def claim_check(session: Session) -> Job | None:
+    return _claim(session, JobStatus.QUEUED, JobStatus.RUNNING, Job.kind.in_(CHECKS))
+
+
+def _claim(session: Session, old: JobStatus, new: JobStatus, *conditions) -> Job | None:
     job = session.scalar(
         select(Job)
-        .where(Job.status == JobStatus.QUEUED)
+        .where(Job.status == old, *conditions)
         .order_by(Job.created_at)
         .limit(1)
         .with_for_update(skip_locked=True)
     )
     if job:
-        job.status, job.started_at = JobStatus.RUNNING, now()
+        job.status, job.started_at = new, now()
     return job
 
 
-def finish(session: Session, job_id: int, error: str | None = None) -> None:
-    session.execute(
-        update(Job)
-        .where(Job.id == job_id)
-        .values(
-            status=JobStatus.FAILED if error else JobStatus.SUCCEEDED,
-            finished_at=now(),
-            error=error,
-        )
-    )
+# --- Playbook runs -----------------------------------------------------------
 
 
-def mark_interrupted(session: Session) -> int:
-    """Called when the only worker starts, so nothing can still be running."""
+def claim_preparation(session: Session) -> Job | None:
+    job = _claim(session, JobStatus.REQUESTED, JobStatus.PREPARING)
+    if job:
+        job.started_at = None  # It has not started on any server yet.
+    return job
+
+
+def confirm(session: Session, job: Job) -> bool:
+    """Queue a prepared run. Returns False when it is too late or already done."""
     result = session.execute(
         update(Job)
-        .where(Job.status == JobStatus.RUNNING)
-        .values(
-            status=JobStatus.INTERRUPTED,
-            finished_at=now(),
-            error="The worker stopped before this job finished.",
+        .where(
+            Job.id == job.id,
+            Job.status == JobStatus.READY,
+            Job.created_at > now() - CONFIRM_WITHIN,
         )
+        .values(status=JobStatus.QUEUED, confirmed_at=now())
     )
-    return result.rowcount
+    return result.rowcount == 1
+
+
+def claim_run(session: Session) -> Job | None:
+    """Start the oldest run whose servers are all free, and lock those servers."""
+    session.execute(select(func.pg_advisory_xact_lock(CLAIM_LOCK)))
+    blocked = set(session.scalars(select(HostLock.node_id)))
+    waiting = session.scalars(
+        select(Job)
+        .where(Job.kind == JobKind.PLAYBOOK, Job.status == JobStatus.QUEUED)
+        .order_by(Job.confirmed_at, Job.id)
+        .with_for_update()
+    ).all()
+    for job in waiting:
+        nodes = set(session.scalars(select(JobHost.node_id).where(JobHost.job_id == job.id)))
+        if nodes and nodes.isdisjoint(blocked):
+            session.add_all(HostLock(node_id=node_id, job_id=job.id) for node_id in nodes)
+            job.status, job.started_at = JobStatus.RUNNING, now()
+            return job
+        # Later runs may not overtake this one on the same servers.
+        blocked |= nodes
+    return None
+
+
+def release_hosts(session: Session, job_id: int) -> int:
+    return session.execute(delete(HostLock).where(HostLock.job_id == job_id)).rowcount
+
+
+def cancel(session: Session, job: Job, username: str) -> bool:
+    """Stop a run. One that is already running is stopped by the worker."""
+    waiting = (JobStatus.REQUESTED, JobStatus.PREPARING, JobStatus.READY, JobStatus.QUEUED)
+    result = session.execute(
+        update(Job)
+        .where(Job.id == job.id, Job.kind == JobKind.PLAYBOOK, Job.status.in_(waiting))
+        .values(status=JobStatus.CANCELLED, cancelled_by=username, finished_at=now())
+    )
+    if result.rowcount:
+        return True
+    result = session.execute(
+        update(Job)
+        .where(
+            Job.id == job.id,
+            Job.kind == JobKind.PLAYBOOK,
+            Job.status == JobStatus.RUNNING,
+            Job.cancelled_by.is_(None),
+        )
+        .values(cancelled_by=username)
+    )
+    return result.rowcount == 1
+
+
+# --- Finishing and cleaning up -----------------------------------------------
+
+
+def finish(
+    session: Session, job_id: int, error: str | None = None, status: JobStatus | None = None
+) -> None:
+    status = status or (JobStatus.FAILED if error else JobStatus.SUCCEEDED)
+    session.execute(
+        update(Job)
+        .where(Job.id == job_id, Job.status == JobStatus.RUNNING)
+        .values(status=status, finished_at=now(), error=error)
+    )
+    if status != JobStatus.INTERRUPTED:
+        release_hosts(session, job_id)
+
+
+def interrupt(session: Session, job: Job, reason: str) -> None:
+    """End a job that stopped halfway.
+
+    After a real run nobody knows which tasks finished, so its servers stay
+    locked until an admin has looked at them.
+    """
+    finish(session, job.id, reason, JobStatus.INTERRUPTED)
+    if job.check_mode:
+        release_hosts(session, job.id)
+
+
+def recover(session: Session) -> None:
+    """Called when the only worker starts, so nothing can still be running."""
+    for job in session.scalars(select(Job).where(Job.status == JobStatus.RUNNING)).all():
+        interrupt(session, job, "The worker stopped before this job finished.")
+    session.execute(
+        update(Job).where(Job.status == JobStatus.PREPARING).values(status=JobStatus.REQUESTED)
+    )
 
 
 def clean_up(session: Session, history_days: int) -> None:
@@ -85,6 +190,24 @@ def clean_up(session: Session, history_days: int) -> None:
     session.execute(delete(LoginSession).where(LoginSession.expires_at < current))
     session.execute(delete(LoginFailure).where(LoginFailure.at < current - timedelta(days=1)))
     session.execute(
-        delete(Job).where(Job.kind == JobKind.PING, Job.finished_at < current - timedelta(days=1))
+        update(Job)
+        .where(Job.status == JobStatus.READY, Job.created_at < current - CONFIRM_WITHIN)
+        .values(status=JobStatus.EXPIRED, finished_at=current)
     )
-    session.execute(delete(Job).where(Job.finished_at < current - timedelta(days=history_days)))
+    # Online checks, and runs that never started, are not worth keeping.
+    session.execute(
+        delete(Job).where(
+            or_(
+                Job.kind == JobKind.PING,
+                Job.status == JobStatus.EXPIRED,
+                (Job.status == JobStatus.CANCELLED) & Job.confirmed_at.is_(None),
+            ),
+            Job.finished_at < current - timedelta(days=1),
+        )
+    )
+    session.execute(
+        delete(Job).where(
+            Job.finished_at < current - timedelta(days=history_days),
+            Job.id.not_in(select(HostLock.job_id)),
+        )
+    )

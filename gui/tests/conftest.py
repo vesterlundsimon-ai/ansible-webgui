@@ -1,3 +1,4 @@
+import dataclasses
 import os
 import re
 from pathlib import Path
@@ -83,5 +84,27 @@ def log_in_as():
         browser = Browser()
         assert browser.login(username).status_code == 303
         return browser
+
+    return make
+
+
+@pytest.fixture
+def live(settings, tmp_path):
+    """Settings for a temporary Ansible folder with the real playbooks."""
+
+    def make(inventory: str):
+        folder = tmp_path / "ansible"
+        (folder / "inventory").mkdir(parents=True, exist_ok=True)
+        for name in ("playbooks", "library", "ansible.cfg"):
+            if not (folder / name).exists():
+                (folder / name).symlink_to(ROOT / "ansible" / name)
+        (folder / "inventory/hosts.yml").write_text(inventory)
+        return dataclasses.replace(
+            settings,
+            mock_data=False,
+            ansible_dir=folder,
+            ssh_key_file=tmp_path / "ssh_key",
+            vault_password_file=tmp_path / "vault",
+        )
 
     return make

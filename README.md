@@ -1,15 +1,13 @@
 # Ansible web GUI
 
 A self-hosted web GUI that shows which Rocky Linux 9 and RHEL 8 servers need
-attention. It runs as Docker containers on one Rocky Linux 9 server.
-
-**Phase 1 (this version) is read-only.** It shows servers, missing security
-updates and reboot status. Running playbooks comes in phase 2, patching in
-phase 3.
+attention, and runs the playbooks in this repository on them. It runs as Docker
+containers on one Rocky Linux 9 server. Patching comes in phase 3.
 
 - [How it works](#how-it-works)
 - [Install](#install)
 - [Connect a server](#connect-a-server)
+- [Run playbooks](#run-playbooks)
 - [Everyday tasks](#everyday-tasks)
 - [Back up and restore](#back-up-and-restore)
 - [Upgrade and roll back](#upgrade-and-roll-back)
@@ -37,9 +35,9 @@ phase 3.
 
 | Role | Can do |
 | --- | --- |
-| viewer | See servers and their details |
-| operator | Viewer rights, and start a check |
-| admin | Operator rights, manage users, see the audit log |
+| viewer | See servers, playbooks, and who ran what with which result |
+| operator | Viewer rights, start a check, run playbooks and read their output |
+| admin | Operator rights, manage users, see the audit log, unlock servers |
 
 ## Install
 
@@ -154,8 +152,8 @@ docker compose run --rm worker ansible-playbook playbooks/bootstrap.yml \
 
 This adds a user named `ansible`, its key, and `/etc/sudoers.d/ansible-webgui`.
 It changes no SSH settings and no other users, so your own access stays as it
-is. The last step proves that the new account works. If it fails, check whether
-`AllowUsers` or `AllowGroups` is set in the server's SSH configuration.
+is. The last step proves that the new account works. If it fails, see
+[AllowUsers and AllowGroups](#allowusers-and-allowgroups).
 
 **4. Test it, then show real servers in the GUI.**
 
@@ -195,6 +193,22 @@ sudo visudo -cf /etc/sudoers.d/ansible-webgui
 
 Then continue with step 4.
 
+### AllowUsers and AllowGroups
+
+If the SSH configuration limits who may log in, a correct key is still refused.
+Check it on the server:
+
+```bash
+sudo sshd -T | grep -iE '^(allow|deny)(users|groups)'
+```
+
+If you see `allowgroups infra`, for example, add the account to that group. Check
+first that the group gives no other rights you don't want it to have:
+
+```bash
+sudo usermod -aG infra ansible
+```
+
 ### Undo it
 
 Remove the server from the inventory, then run this on
@@ -204,6 +218,64 @@ the server itself:
 rm /etc/sudoers.d/ansible-webgui
 userdel -r ansible
 ```
+
+## Run playbooks
+
+1. Open **Playbooks** and choose one.
+2. Tick groups, servers or both. Start with one server in **check mode**.
+3. Read the list of exact servers and confirm it. Only the person who asked for
+   the run can confirm it, within 15 minutes.
+4. Follow the output. **History** keeps who ran what, when, on which servers and
+   the result, for `HISTORY_DAYS`.
+
+Good to know:
+
+- Only playbooks in `ansible/playbooks` can run. The GUI accepts no commands,
+  variables or tags.
+- If any file in `ansible/` changes between your request and the start of the
+  run, nothing is run and you have to ask again.
+- Two runs never work on the same server at once. The later one waits. Runs on
+  different servers go in parallel, up to `PARALLEL_RUNS`.
+- **Check mode depends on the playbook.** `command` and `shell` tasks are usually
+  skipped, so later tasks may fail or show too little. Tasks with
+  `check_mode: false` run for real, and the GUI warns about those it finds.
+- The server list limits which servers a play targets. A task that uses
+  `delegate_to` can still touch another server, so review such playbooks.
+- **Stop this run** ends Ansible at once. Changes already made stay, and a command
+  that had started on a server may continue there.
+- Known secrets, such as the vault password, are masked in the output. Values that
+  a playbook decrypts are not known to the GUI, so set `no_log: true` on tasks
+  that use them.
+
+### Add a playbook
+
+Put it in `ansible/playbooks`, commit it, and it appears within a few minutes. The
+name of the first play becomes the title, and the comment at the top the
+description.
+
+- Playbooks with `vars_prompt` can't run in the GUI.
+- The comment `# webgui: hidden` keeps a playbook out of the GUI.
+- Only modules that come with ansible-core are installed. If you need a
+  collection, it has to be added to the worker image.
+
+| Included | What it does | Check mode |
+| --- | --- | --- |
+| `ping.yml` | Tests the connection | Same as a real run |
+| `disk-space.yml` | Fails on servers with a file system over 90% full | Same as a real run |
+| `time-sync.yml` | Installs and starts chrony | Skips the last test |
+
+To undo `time-sync.yml` on a server where chrony wasn't installed before, run
+`dnf remove chrony` there.
+
+### Interrupted runs
+
+If the worker stops during a real run, nobody knows how far it got. The run is
+marked **Interrupted** and its servers stay locked, so that no other run starts on
+them. Look at the output, check the servers, then let an admin unlock them
+on the job's page. The run is never started again by itself.
+
+Avoid this by checking **History** for running jobs before you restart or upgrade
+the GUI.
 
 ## Everyday tasks
 
@@ -249,7 +321,8 @@ systemctl restart ansible-webgui
 
 ## Upgrade and roll back
 
-The GUI is unavailable for about a minute. Your servers are not affected.
+The GUI is unavailable for about a minute. Your servers are not affected, but a
+playbook that is running gets interrupted. Check **History** first.
 
 ```bash
 # Make a backup first, as described above.
@@ -262,8 +335,22 @@ systemctl restart ansible-webgui
 docker compose ps
 ```
 
-To roll back, run `git checkout OLD_COMMIT`, `docker compose build` and
-`systemctl restart ansible-webgui`, then restore the backup.
+`git pull` keeps your changes to the inventory, `known_hosts` and `.env`. If it
+reports a conflict, nothing has changed yet.
+
+To roll back, restore the backup made with the old version. **You lose what
+happened after that backup:**
+
+```bash
+docker compose stop proxy web worker scheduler
+docker compose exec -T db dropdb -U webgui --force webgui
+docker compose exec -T db createdb -U webgui webgui
+docker compose exec -T db pg_restore -U webgui -d webgui \
+  --no-owner --single-transaction < /var/backups/ansible-webgui/2026-01-31.dump
+git checkout OLD_COMMIT
+docker compose build
+systemctl restart ansible-webgui
+```
 
 Do these with care:
 
@@ -291,6 +378,7 @@ systemctl daemon-reload
 | The service doesn't start | `journalctl -u ansible-webgui -n 50` |
 | "No such file or directory: /run/secrets/…" | The secrets exist only while the service runs. Use `systemctl start ansible-webgui`, not `docker compose up` |
 | "Permission denied" in a container | `ausearch -m AVC -ts recent`. Don't turn SELinux off |
+| An edited file in `ansible/` can't be read | `systemctl restart ansible-webgui` sets the SELinux labels again. Moving a file in with `mv` keeps its old label, `cp` doesn't |
 | "Host key verification failed" | The host key is missing from `ansible/known_hosts` or has changed. Find out why before you replace it |
 | "No dnf repositories are enabled" | On RHEL, run `subscription-manager status` on that server |
 | "Checks have stopped running" | `docker compose logs worker scheduler` |

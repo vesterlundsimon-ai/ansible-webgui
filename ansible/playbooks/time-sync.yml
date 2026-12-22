@@ -1,0 +1,24 @@
+---
+# Installs chrony, starts it and checks that the clock is synchronised.
+# Doesn't change which time servers are used. Check mode skips the last step, and
+# reports a failure on a server where chrony isn't installed yet.
+- name: Set up time synchronisation
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Install chrony
+      ansible.builtin.dnf:
+        name: chrony
+        state: present
+
+    - name: Start chronyd now and at boot
+      ansible.builtin.systemd_service:
+        name: chronyd
+        state: started
+        enabled: true
+
+    # Waits up to 60 seconds. chronyc fails if the clock isn't synchronised by then.
+    - name: Check that the clock is synchronised
+      ansible.builtin.command: chronyc waitsync 6 0 0 10
+      changed_when: false

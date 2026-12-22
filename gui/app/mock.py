@@ -4,12 +4,17 @@ Advisory and CVE numbers use the year 2099, so they can't be mistaken for real o
 """
 
 import random
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from app.config import Settings
 from app.models import JobKind
 from app.results import HostResult
+from app.runner import RunResult
 
+MOCK_DELAY = 0.15
 OFFLINE = {"mock-app05"}
 FAILED = {"mock-db03": "Missing sudo password"}
 UNKNOWN_UPDATES = {
@@ -102,3 +107,37 @@ def _status(host: str) -> dict[str, Any]:
     if rng.random() < 0.35:
         status["reboot_reasons"] = rng.sample(["kernel", "glibc", "openssl-libs"], k=1)
     return status
+
+
+def mock_run(
+    settings: Settings,
+    playbook: str,
+    hosts: list[str],
+    check_mode: bool,
+    on_output: Callable[[str], None],
+    cancelled: Callable[[], bool],
+) -> RunResult:
+    """Pretend to run a playbook, with output that looks like Ansible's."""
+    stats: dict[str, dict[str, int]] = {host: {} for host in hosts}
+    on_output(f"MOCK DATA: {playbook} is not really running.\n\nPLAY [Mock play] " + "*" * 40)
+    for number in range(1, 4):
+        on_output(f"\nTASK [Mock task {number}] " + "*" * 40)
+        for host in hosts:
+            if cancelled():
+                return RunResult("canceled")
+            time.sleep(MOCK_DELAY)
+            if stats[host].get("dark"):
+                continue
+            if host in OFFLINE:
+                on_output(f"fatal: [{host}]: UNREACHABLE! => Connection timed out")
+                stats[host] = {"dark": 1}
+                continue
+            changed = number == 2
+            on_output(f"{'changed' if changed else 'ok'}: [{host}]")
+            stats[host]["ok"] = number
+            stats[host]["changed"] = stats[host].get("changed", 0) + changed
+    on_output("\nPLAY RECAP " + "*" * 40)
+    for host, counts in stats.items():
+        on_output(f"{host:20} : " + " ".join(f"{k}={v}" for k, v in counts.items()))
+    failed = any(counts.get("dark") for counts in stats.values())
+    return RunResult("failed" if failed else "successful", stats)

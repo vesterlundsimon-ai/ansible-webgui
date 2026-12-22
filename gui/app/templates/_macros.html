@@ -2,3 +2,6 @@
 {% macro csrf(login) %}<input type="hidden" name="csrf_token" value="{{ login.csrf_token }}">{% endmacro %}
 {% macro online(node) %}{% if node.online is none %}<span class="state unknown">Not checked</span>{% elif node.online %}<span class="state on">Online</span>{% else %}<span class="state off">Offline</span>{% endif %}{% endmacro %}
 {% macro when(value) %}{% if value %}<time datetime="{{ value.isoformat() }}" title="{{ value|time }}">{{ value|age }}</time>{% else %}Never{% endif %}{% endmacro %}
+{% macro host_result(status) %}{{ {"planned": "Waiting", "ok": "Succeeded", "changed": "Succeeded, with changes", "failed": "Failed", "unreachable": "Offline", "skipped": "Not reached"}[status] }}{% endmacro %}
+{% macro job_status(job) %}<span class="state job-{{ job.status }}">{{ status_labels[job.status] }}</span>{% endmacro %}
+{% macro mode(job) %}{% if job.check_mode %}Check mode{% else %}<strong>Real run</strong>{% endif %}{% endmacro %}

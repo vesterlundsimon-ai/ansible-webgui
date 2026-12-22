@@ -7,27 +7,31 @@ from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, Form, HTTPException, Request
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select, text
-from sqlalchemy.orm import Session, undefer
+from sqlalchemy.orm import Session, joinedload, undefer
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app import dashboard, security
+from app import dashboard, jobs, security
 from app.config import get_settings
 from app.db import get_session
 from app.jobs import enqueue
 from app.models import (
+    ACTIVE,
     AuditEvent,
+    HostLock,
     Job,
     JobHost,
     JobKind,
+    JobOutput,
     JobStatus,
     LoginSession,
     Node,
+    Playbook,
     Role,
     User,
     now,
@@ -36,6 +40,7 @@ from app.models import (
 HERE = Path(__file__).parent
 COOKIE = "__Host-webgui"
 ROLE_RANK = {Role.VIEWER: 1, Role.OPERATOR: 2, Role.ADMIN: 3}
+PAGE_SIZE = 50
 USERNAME = re.compile(r"[A-Za-z0-9._-]{1,50}")
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -63,7 +68,32 @@ def format_age(value: datetime | None) -> str:
     return "just now"
 
 
-templates.env.filters.update(time=format_time, age=format_age)
+def format_duration(job: Job) -> str:
+    if job.started_at is None:
+        return "–"
+    seconds = int(((job.finished_at or now()) - job.started_at).total_seconds())
+    if seconds < 60:
+        return f"{seconds} s"
+    if seconds < 3600:
+        return f"{seconds // 60} min {seconds % 60} s"
+    return f"{seconds // 3600} h {seconds % 3600 // 60} min"
+
+
+STATUS_LABELS = {
+    JobStatus.REQUESTED: "Preparing",
+    JobStatus.PREPARING: "Preparing",
+    JobStatus.READY: "Waiting for confirmation",
+    JobStatus.EXPIRED: "Not confirmed in time",
+    JobStatus.QUEUED: "Waiting to start",
+    JobStatus.RUNNING: "Running",
+    JobStatus.SUCCEEDED: "Succeeded",
+    JobStatus.FAILED: "Failed",
+    JobStatus.CANCELLED: "Stopped",
+    JobStatus.INTERRUPTED: "Interrupted",
+}
+
+templates.env.filters.update(time=format_time, age=format_age, duration=format_duration)
+templates.env.globals.update(status_labels=STATUS_LABELS)
 
 
 def render(
@@ -156,6 +186,7 @@ def require_form(role: Role):
 
 
 Viewer = Annotated[LoginSession, Depends(require(Role.VIEWER))]
+Operator = Annotated[LoginSession, Depends(require(Role.OPERATOR))]
 Admin = Annotated[LoginSession, Depends(require(Role.ADMIN))]
 ViewerForm = Annotated[LoginSession, Depends(require_form(Role.VIEWER))]
 OperatorForm = Annotated[LoginSession, Depends(require_form(Role.OPERATOR))]
@@ -273,7 +304,10 @@ def open_check(session: Session) -> bool:
 def checking_problem(session: Session) -> str | None:
     """Explain why the data on screen may be old."""
     last = session.scalar(
-        select(Job).where(Job.finished_at.is_not(None)).order_by(Job.finished_at.desc()).limit(1)
+        select(Job)
+        .where(Job.finished_at.is_not(None), Job.kind.in_(jobs.CHECKS))
+        .order_by(Job.finished_at.desc())
+        .limit(1)
     )
     if last is None:
         return None
@@ -302,11 +336,241 @@ def show_node(request: Request, session: Database, login: Viewer, node_id: int) 
     history = session.execute(
         select(JobHost, Job)
         .join(Job)
-        .where(JobHost.node_id == node_id)
+        .where(JobHost.node_id == node_id, JobHost.status != "planned")
         .order_by(JobHost.at.desc())
         .limit(20)
     ).all()
     return render(request, "node.html", login, view=dashboard.view(node), history=history)
+
+
+# --- Playbooks ---------------------------------------------------------------
+
+
+@app.get("/playbooks")
+def list_playbooks(request: Request, session: Database, login: Viewer) -> HTMLResponse:
+    playbooks = session.scalars(select(Playbook).order_by(Playbook.title)).all()
+    return render(request, "playbooks.html", login, playbooks=playbooks)
+
+
+def run_form(
+    request: Request, session: Session, login: LoginSession, name: str, error: str | None = None
+) -> HTMLResponse:
+    playbook = session.get(Playbook, name)
+    if playbook is None or playbook.problem:
+        raise HTTPException(404, "This playbook can't be run from here.")
+    nodes = session.scalars(select(Node).where(Node.active).order_by(Node.name)).all()
+    groups: dict[str, int] = {}
+    for node in nodes:
+        for group in node.groups:
+            groups[group] = groups.get(group, 0) + 1
+    return render(
+        request,
+        "run.html",
+        login,
+        status=400 if error else 200,
+        playbook=playbook,
+        nodes=nodes,
+        groups=sorted(groups.items()),
+        error=error,
+    )
+
+
+@app.get("/playbooks/{name}")
+def choose_hosts(request: Request, session: Database, login: Operator, name: str) -> HTMLResponse:
+    return run_form(request, session, login, name)
+
+
+@app.post("/playbooks/{name}")
+def prepare_run(
+    request: Request,
+    session: Database,
+    login: OperatorForm,
+    name: str,
+    mode: Annotated[str, Form()] = "",
+    group: Annotated[list[str] | None, Form()] = None,
+    host: Annotated[list[str] | None, Form()] = None,
+) -> Response:
+    """Ask the worker which servers this would run on. Nothing runs yet."""
+    groups, hosts = group or [], host or []
+    if mode not in ("check", "real"):
+        return run_form(request, session, login, name, "Choose check mode or a real run.")
+    if not groups and not hosts:
+        return run_form(request, session, login, name, "Choose at least one group or server.")
+    playbook = session.get(Playbook, name)
+    nodes = session.scalars(select(Node).where(Node.active)).all()
+    known_groups = {g for node in nodes for g in node.groups}
+    if (
+        playbook is None
+        or playbook.problem
+        or not known_groups.issuperset(groups)
+        or not {node.name for node in nodes}.issuperset(hosts)
+    ):
+        raise HTTPException(400, "The playbook or a server is no longer available. Start again.")
+    job = Job(
+        kind=JobKind.PLAYBOOK,
+        status=JobStatus.REQUESTED,
+        requested_by=login.user.username,
+        playbook=name,
+        check_mode=mode == "check",
+        selection={"groups": groups, "hosts": hosts},
+    )
+    session.add(job)
+    session.commit()
+    return RedirectResponse(f"/jobs/{job.id}", 303)
+
+
+# --- Jobs --------------------------------------------------------------------
+
+
+def get_job(session: Session, job_id: int) -> Job:
+    job = session.get(Job, job_id)
+    if job is None or job.kind != JobKind.PLAYBOOK:
+        raise HTTPException(404, "This job doesn't exist, or it has been cleaned up.")
+    return job
+
+
+@app.get("/jobs")
+def list_jobs(
+    request: Request, session: Database, login: Viewer, page: Annotated[int, Query(ge=1)] = 1
+) -> HTMLResponse:
+    host_count = (
+        select(func.count()).where(JobHost.job_id == Job.id).correlate(Job).scalar_subquery()
+    )
+    rows = session.execute(
+        select(Job, host_count)
+        .where(Job.kind == JobKind.PLAYBOOK)
+        .order_by(Job.id.desc())
+        .offset((page - 1) * PAGE_SIZE)
+        .limit(PAGE_SIZE + 1)
+    ).all()
+    more = len(rows) > PAGE_SIZE
+    return render(request, "jobs.html", login, rows=rows[:PAGE_SIZE], page=page, more=more)
+
+
+@app.get("/jobs/{job_id}")
+def show_job(request: Request, session: Database, login: Viewer, job_id: int) -> HTMLResponse:
+    job = get_job(session, job_id)
+    hosts = session.scalars(
+        select(JobHost)
+        .join(Node)
+        .options(joinedload(JobHost.node))
+        .where(JobHost.job_id == job_id)
+        .order_by(Node.name)
+    ).all()
+    playbook = session.get(Playbook, job.playbook)
+    partial = "hx-request" in request.headers
+    return render(
+        request,
+        "_job.html" if partial else "job.html",
+        login,
+        job=job,
+        hosts=hosts,
+        warnings=playbook.warnings if playbook else [],
+        active=job.status in ACTIVE,
+        mine=job.requested_by == login.user.username,
+        blockers=run_blockers(session, job) if job.status == JobStatus.QUEUED else [],
+        still_locked=job.status == JobStatus.INTERRUPTED and holds_locks(session, job_id),
+        partial=partial,
+    )
+
+
+def holds_locks(session: Session, job_id: int) -> bool:
+    query = select(HostLock.node_id).where(HostLock.job_id == job_id).limit(1)
+    return session.scalar(query) is not None
+
+
+def run_blockers(session: Session, job: Job) -> list[tuple[str, int]]:
+    """Which servers are in use, and by which job."""
+    return [
+        tuple(row)
+        for row in session.execute(
+            select(Node.name, HostLock.job_id)
+            .join(HostLock, HostLock.node_id == Node.id)
+            .join(JobHost, JobHost.node_id == Node.id)
+            .where(JobHost.job_id == job.id)
+            .order_by(Node.name)
+        )
+    ]
+
+
+@app.get("/jobs/{job_id}/output")
+def show_output(
+    request: Request, session: Database, login: Operator, job_id: int, after: int = 0
+) -> HTMLResponse:
+    # Read the status first, so that output saved in between isn't missed.
+    active = get_job(session, job_id).status in ACTIVE
+    chunks = session.scalars(
+        select(JobOutput)
+        .where(JobOutput.job_id == job_id, JobOutput.id > after)
+        .order_by(JobOutput.id)
+    ).all()
+    last = chunks[-1].id if chunks else after
+    return render(
+        request, "_output.html", login, job_id=job_id, chunks=chunks, last=last, active=active
+    )
+
+
+@app.get("/jobs/{job_id}/playbook")
+def show_source(request: Request, session: Database, login: Operator, job_id: int) -> Response:
+    source = get_job(session, job_id).source
+    if source is None:
+        raise HTTPException(404, "The playbook was not saved for this job.")
+    return PlainTextResponse(source)
+
+
+def describe(job: Job) -> str:
+    return f"job {job.id}: {job.playbook} ({'check mode' if job.check_mode else 'real run'})"
+
+
+@app.post("/jobs/{job_id}/confirm")
+def confirm_run(
+    request: Request,
+    session: Database,
+    login: OperatorForm,
+    job_id: int,
+    hosts: Annotated[str, Form()] = "",
+    checked: Annotated[bool, Form()] = False,
+) -> Response:
+    job = get_job(session, job_id)
+    username = login.user.username
+    if job.requested_by != username:
+        raise HTTPException(403, "Only the person who prepared this run can confirm it.")
+    names = session.scalars(
+        select(Node.name).join(JobHost).where(JobHost.job_id == job_id).order_by(Node.name)
+    ).all()
+    # The form carries the list that was on screen, so that is what gets confirmed.
+    if hosts != ",".join(names):
+        raise HTTPException(409, "The list of servers has changed. Start again.")
+    if not job.check_mode and not checked:
+        raise HTTPException(400, "Tick the box to confirm that you have checked the servers.")
+    if not jobs.confirm(session, job):
+        raise HTTPException(409, "This run can't be started any more. Start again.")
+    detail = f"{describe(job)} on {', '.join(names)}"
+    security.audit(session, username, "run confirmed", detail, client_ip(request))
+    session.commit()
+    return RedirectResponse(f"/jobs/{job_id}", 303)
+
+
+@app.post("/jobs/{job_id}/cancel")
+def cancel_run(request: Request, session: Database, login: OperatorForm, job_id: int) -> Response:
+    job = get_job(session, job_id)
+    if jobs.cancel(session, job, login.user.username) and job.confirmed_at:
+        detail = describe(job)
+        security.audit(session, login.user.username, "run stopped", detail, client_ip(request))
+    session.commit()
+    return RedirectResponse(f"/jobs/{job_id}", 303)
+
+
+@app.post("/jobs/{job_id}/release")
+def release_locks(request: Request, session: Database, login: AdminForm, job_id: int) -> Response:
+    job = get_job(session, job_id)
+    if job.status != JobStatus.INTERRUPTED:
+        raise HTTPException(409, "Only an interrupted job can keep servers locked.")
+    if jobs.release_hosts(session, job_id):
+        detail = describe(job)
+        security.audit(session, login.user.username, "servers unlocked", detail, client_ip(request))
+    session.commit()
+    return RedirectResponse(f"/jobs/{job_id}", 303)
 
 
 # --- Account and administration ----------------------------------------------

@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}History{% endblock %}
+{% block main %}
+<h1>History</h1>
+{% if rows %}
+<div class="table-wrap"><table>
+  <thead><tr><th>Job</th><th>Requested</th><th>By</th><th>Playbook</th><th>Mode</th><th class="num">Servers</th><th>Result</th><th>Duration</th></tr></thead>
+  <tbody>
+  {% for job, count in rows %}
+  <tr><td><a href="/jobs/{{ job.id }}">{{ job.id }}</a></td><td>{{ job.created_at|time }}</td><td>{{ job.requested_by }}</td><td class="mono">{{ job.playbook }}</td>
+  <td>{{ m.mode(job) }}</td><td class="num">{{ count or "–" }}</td><td>{{ m.job_status(job) }}</td><td>{{ job|duration }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}<p class="empty">{{ "No more runs." if page > 1 else "No playbook has been run yet." }}</p>{% endif %}
+<p>{% if page > 1 %}<a href="/jobs?page={{ page - 1 }}">Newer</a> {% endif %}{% if more %}<a href="/jobs?page={{ page + 1 }}">Older</a>{% endif %}</p>
+{% endblock %}

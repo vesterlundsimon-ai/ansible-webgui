@@ -1,3 +1,5 @@
+import re
+
 import pytest
 from conftest import PASSWORD, Browser
 from sqlalchemy import select, text
@@ -5,11 +7,17 @@ from sqlalchemy import select, text
 from app import security
 from app.cli import set_admin
 from app.db import transaction
-from app.models import AuditEvent, Job, LoginSession, Role, User, now
+from app.models import AuditEvent, Job, LoginSession, Playbook, Role, User, now
 
 PAGES = {
     "/": Role.VIEWER,
     "/account": Role.VIEWER,
+    "/playbooks": Role.VIEWER,
+    "/playbooks/ping.yml": Role.OPERATOR,
+    "/jobs": Role.VIEWER,
+    "/jobs/1": Role.VIEWER,
+    "/jobs/1/output": Role.OPERATOR,
+    "/jobs/1/playbook": Role.OPERATOR,
     "/admin/users": Role.ADMIN,
     "/admin/audit": Role.ADMIN,
 }
@@ -21,26 +29,60 @@ def test_pages_need_login(browser, path):
     assert (response.status_code, response.headers["location"]) == (303, "/login")
 
 
-@pytest.mark.parametrize("path", ["/check", "/account", "/admin/users", "/admin/users/1"])
+ACTIONS = {
+    "/check": Role.OPERATOR,
+    "/account": Role.VIEWER,
+    "/playbooks/ping.yml": Role.OPERATOR,
+    "/jobs/1/confirm": Role.OPERATOR,
+    "/jobs/1/cancel": Role.OPERATOR,
+    "/jobs/1/release": Role.ADMIN,
+    "/admin/users": Role.ADMIN,
+    "/admin/users/1": Role.ADMIN,
+}
+
+
+@pytest.fixture
+def one_job():
+    with transaction() as session:
+        session.add(Playbook(name="ping.yml", title="Ping", description="", hosts="all"))
+        session.add(Job(kind="playbook", status="ready", playbook="ping.yml", source="x"))
+
+
+@pytest.mark.parametrize("path", ACTIONS)
 def test_actions_need_login(browser, path):
     response = browser.post(path, follow_redirects=False)
     assert (response.status_code, response.headers["location"]) == (303, "/login")
 
 
-def test_every_route_is_protected():
-    """A new route has to be added to the tests above or to this list."""
+def test_every_route_is_covered():
+    """A new route has to be added to PAGES or ACTIONS."""
     from app.web import app
 
-    public = {"/healthz", "/login", "/static"}
-    tested = {*PAGES, "/nodes/{node_id}", "/check", "/admin/users/{user_id}", "/logout"}
-    assert {route.path for route in app.routes} == public | tested
+    def shape(path):
+        return re.sub(r"\{\w+\}|(?<=/)1(?=/|$)|ping\.yml", "*", path)
+
+    public = {"/healthz", "/login", "/static", "/logout"}
+    tested = {shape(path) for path in [*PAGES, *ACTIONS, "/nodes/1"]}
+    assert {shape(route.path) for route in app.routes} == public | tested
+
+
+RANK = {Role.VIEWER: 1, Role.OPERATOR: 2, Role.ADMIN: 3}
 
 
 @pytest.mark.parametrize("role", list(Role))
-@pytest.mark.parametrize("path", PAGES)
-def test_page_roles(log_in_as, role, path):
-    allowed = PAGES[path] != Role.ADMIN or role == Role.ADMIN
-    assert log_in_as(role).get(path).status_code == (200 if allowed else 403)
+def test_page_roles(log_in_as, one_job, role):
+    browser = log_in_as(role)
+    for path, needed in PAGES.items():
+        expected = 200 if RANK[role] >= RANK[needed] else 403
+        assert browser.get(path).status_code == expected, path
+
+
+@pytest.mark.parametrize("role", [Role.VIEWER, Role.OPERATOR])
+def test_action_roles(log_in_as, one_job, role):
+    browser = log_in_as(role)
+    for path, needed in ACTIONS.items():
+        if RANK[role] < RANK[needed]:
+            assert browser.submit(path).status_code == 403, path
 
 
 @pytest.mark.parametrize(

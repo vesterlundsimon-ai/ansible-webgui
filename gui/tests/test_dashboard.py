@@ -6,7 +6,7 @@ from sqlalchemy import select, text
 
 from app import scheduler, worker
 from app.db import transaction
-from app.jobs import claim_next, enqueue, finish, mark_interrupted
+from app.jobs import claim_check, enqueue, finish, recover
 from app.models import Job, JobKind, JobStatus, Node, Role
 from app.results import HostResult, store_results, sync_inventory
 
@@ -14,7 +14,7 @@ from app.results import HostResult, store_results, sync_inventory
 @pytest.fixture
 def mock_servers(settings):
     scheduler.tick()
-    while worker.work_once(settings):
+    while worker.check_once(settings):
         pass
 
 
@@ -50,7 +50,7 @@ def store(results, kind=JobKind.COLLECT):
     with transaction() as session:
         sync_inventory(session, {r.host: ["g"] for r in results})
         enqueue(session, kind)
-        job = claim_next(session)
+        job = claim_check(session)
         store_results(session, job.id, kind, results)
         finish(session, job.id)
 
@@ -158,8 +158,7 @@ def test_only_one_open_job_per_kind():
 def test_scheduler_waits_for_the_interval():
     scheduler.tick()
     with transaction() as session:
-        for job in session.scalars(select(Job)):
-            finish(session, job.id)
+        session.execute(text("UPDATE jobs SET status = 'succeeded', finished_at = now()"))
     scheduler.tick()
     count = text("SELECT count(*) FROM jobs")
     with transaction() as session:
@@ -179,7 +178,7 @@ def test_switching_from_mock_to_live_does_not_wait_for_the_interval(
         worker, "run_check", lambda *_, **__: [HostResult("real01", "ok", status=status())]
     )
     scheduler.start()
-    while worker.work_once(live):
+    while worker.check_once(live):
         pass
     assert names(log_in_as(Role.VIEWER).get("/").text) == ["real01"]
     with transaction() as session:
@@ -191,13 +190,13 @@ def test_new_server_gets_a_full_check_after_the_next_ping(settings, monkeypatch)
     kinds = select(Job.kind).order_by(Job.id)
     with transaction() as session:
         enqueue(session, JobKind.PING)
-    while worker.work_once(settings):
+    while worker.check_once(settings):
         pass
     with transaction() as session:
         assert session.scalars(kinds).all() == ["ping", "collect"]
         # An offline server has been tried too, so it doesn't cause a check every time.
         enqueue(session, JobKind.PING)
-    while worker.work_once(settings):
+    while worker.check_once(settings):
         pass
     with transaction() as session:
         assert session.scalars(kinds).all() == ["ping", "collect", "ping"]
@@ -218,9 +217,10 @@ def test_old_jobs_and_sessions_are_removed(log_in_as):
 def test_job_left_by_a_crashed_worker_is_marked():
     with transaction() as session:
         enqueue(session, JobKind.COLLECT)
-        claim_next(session)
+        claim_check(session)
     with transaction() as session:
-        assert mark_interrupted(session) == 1
+        recover(session)
+    with transaction() as session:
         assert session.scalars(select(Job)).one().status == JobStatus.INTERRUPTED
         assert enqueue(session, JobKind.COLLECT)
 
@@ -229,10 +229,10 @@ def test_crash_message_does_not_leak(settings, monkeypatch, log_in_as):
     def crash(*_):
         raise ValueError("vault password is hunter2")
 
-    monkeypatch.setattr(worker, "run_job", crash)
+    monkeypatch.setattr(worker, "check_servers", crash)
     with transaction() as session:
         enqueue(session, JobKind.COLLECT)
-    worker.work_once(settings)
+    worker.check_once(settings)
     html = log_in_as(Role.VIEWER).get("/").text
     assert "Internal error (ValueError)" in html and "hunter2" not in html
 
