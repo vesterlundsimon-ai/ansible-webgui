@@ -124,9 +124,17 @@ Do this with one test VM first. Nothing connects anywhere while `DATA_MODE=mock`
 Run all commands in `/opt/ansible-webgui`. The examples use `web01.example.internal`.
 
 **1. Add the server** to `ansible/inventory/hosts.yml`, in `rocky9` or `rhel8`
-and in any other groups you want to filter on.
+and in any other groups you want to filter on. Replace the group's `{}`:
 
-**2. Save its SSH host key.** Then compare the fingerprint with the one shown by
+```yaml
+    rocky9:
+      hosts:
+        web01.example.internal:
+          ansible_host: 192.0.2.10   # only if the name doesn't resolve
+```
+
+**2. Save its SSH host key.** If you set `ansible_host`, use that address here
+instead of the name. Then compare the fingerprint with the one shown by
 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server itself. Stop if
 they differ.
 
@@ -135,8 +143,9 @@ docker compose run --rm -T worker ssh-keyscan -t ed25519 web01.example.internal 
 ssh-keygen -lf ansible/known_hosts
 ```
 
-**3. Create the GUI's account on the server.** Use an existing login that has
-sudo. `-k` asks for its SSH password and `-K` for its sudo password.
+**3. Create the GUI's account on the server.** If you log in with a key file, as
+on AWS, use [the steps by hand](#create-the-account-by-hand) instead. Otherwise
+use an existing login that has sudo. `-k` asks for its SSH password and `-K` for its sudo password.
 
 ```bash
 docker compose run --rm worker ansible-playbook playbooks/bootstrap.yml \
@@ -148,10 +157,6 @@ It changes no SSH settings and no other users, so your own access stays as it
 is. The last step proves that the new account works. If it fails, check whether
 `AllowUsers` or `AllowGroups` is set in the server's SSH configuration.
 
-If the server doesn't accept passwords, log in as you normally do and create the
-same user, key and sudoers file by hand. This prints the public key:
-`docker compose run --rm -T worker ssh-keygen -y -f /run/secrets/worker/ssh_key`
-
 **4. Test it, then show real servers in the GUI.**
 
 ```bash
@@ -162,7 +167,37 @@ systemctl restart ansible-webgui
 
 The mock servers disappear. Commit the changed inventory and `known_hosts`.
 
-**To undo it on a server:** remove the server from the inventory, then run this on
+### Create the account by hand
+
+On the GUI server, print the GUI's public key. The private key never leaves the
+worker container.
+
+```bash
+docker compose run --rm -T worker ssh-keygen -y -f /run/secrets/worker/ssh_key
+```
+
+Log in to the new server as you normally do, put that line between the quotes,
+and run:
+
+```bash
+PUBLIC_KEY='ssh-ed25519 AAAA... ansible-webgui'
+
+sudo useradd -m -s /bin/bash ansible
+sudo install -d -m 0700 -o ansible -g ansible /home/ansible/.ssh
+echo "$PUBLIC_KEY" | sudo tee /home/ansible/.ssh/authorized_keys
+sudo chown ansible:ansible /home/ansible/.ssh/authorized_keys
+sudo chmod 0600 /home/ansible/.ssh/authorized_keys
+sudo restorecon -R /home/ansible/.ssh
+echo 'ansible ALL=(ALL) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/ansible-webgui
+sudo chmod 0440 /etc/sudoers.d/ansible-webgui
+sudo visudo -cf /etc/sudoers.d/ansible-webgui
+```
+
+Then continue with step 4.
+
+### Undo it
+
+Remove the server from the inventory, then run this on
 the server itself:
 
 ```bash
