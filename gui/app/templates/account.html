@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Account{% endblock %}
+{% block main %}
+<form class="card narrow stack" method="post" action="/account">
+  <h1>Change password</h1>
+  {{ m.csrf(login) }}
+  {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+  {% if message %}<p class="success" role="status">{{ message }}</p>{% endif %}
+  <label>Current password <input name="current" type="password" autocomplete="current-password" required></label>
+  <label>New password (at least 12 characters) <input name="new" type="password" autocomplete="new-password" minlength="12" required></label>
+  <label>Repeat new password <input name="repeat" type="password" autocomplete="new-password" minlength="12" required></label>
+  <button>Change password</button>
+</form>
+{% endblock %}

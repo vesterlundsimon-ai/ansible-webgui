@@ -1,0 +1,8 @@
+---
+# Read-only. Checks that each server answers over SSH. Supports --check.
+- name: Check that servers are online
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Ping
+      ansible.builtin.ping:

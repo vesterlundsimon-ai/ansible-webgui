@@ -1,0 +1,30 @@
+{% import '_macros.html' as m %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="htmx-config" content='{"includeIndicatorStyles": false, "allowEval": false, "historyCacheSize": 0}'>
+  <title>{% block title %}Servers{% endblock %} · Ansible</title>
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/htmx-2.0.11.min.js" defer></script>
+</head>
+<body>
+{% if mock_data %}<p class="mock-banner">Mock data. These servers are invented and nothing is connected.</p>{% endif %}
+{% if user %}
+<header class="top">
+  <nav aria-label="Main">
+    <a class="brand" href="/">Ansible</a>
+    <a href="/">Servers</a>
+    {% if is_admin %}<a href="/admin/users">Users</a><a href="/admin/audit">Audit log</a>{% endif %}
+  </nav>
+  <div class="who">
+    <a href="/account">{{ user.username }}</a> <span class="muted">{{ user.role }}</span>
+    <form method="post" action="/logout">{{ m.csrf(login) }}<button class="link">Log out</button></form>
+  </div>
+</header>
+{% endif %}
+<main>{% block main %}{% endblock %}</main>
+</body>
+</html>

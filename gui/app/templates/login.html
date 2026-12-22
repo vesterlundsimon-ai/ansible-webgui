@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Log in{% endblock %}
+{% block main %}
+<form class="card narrow stack" method="post" action="/login">
+  <h1>Log in</h1>
+  {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+  <label>Username <input name="username" autocomplete="username" required autofocus></label>
+  <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+  <button>Log in</button>
+</form>
+{% endblock %}

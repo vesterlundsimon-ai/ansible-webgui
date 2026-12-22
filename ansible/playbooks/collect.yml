@@ -1,0 +1,11 @@
+---
+# Read-only. Collects the data behind the dashboard. Supports --check.
+# The only thing it touches on a server is the dnf metadata cache.
+- name: Collect node status
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Read OS, pending updates, advisories and reboot status
+      node_status:
+      timeout: 300

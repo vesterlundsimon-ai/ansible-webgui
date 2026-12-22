@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Users{% endblock %}
+{% block main %}
+<h1>Users</h1>
+{% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+<div class="table-wrap"><table>
+  <thead><tr><th>Username</th><th>Last login</th><th>Role, access and new password</th></tr></thead>
+  <tbody>
+  {% for u in users %}
+  <tr>
+    <td>{{ u.username }}{% if not u.active %}<div class="note">Disabled</div>{% endif %}</td>
+    <td>{{ m.when(u.last_login_at) }}</td>
+    <td><form class="inline" method="post" action="/admin/users/{{ u.id }}">
+      {{ m.csrf(login) }}
+      <select name="role" aria-label="Role of {{ u.username }}">{% for r in roles %}<option{% if r == u.role %} selected{% endif %}>{{ r }}</option>{% endfor %}</select>
+      <label class="check"><input type="checkbox" name="active" value="true"{% if u.active %} checked{% endif %}> Can log in</label>
+      <input name="password" type="password" autocomplete="new-password" minlength="12" placeholder="New password (optional)" aria-label="New password for {{ u.username }}">
+      <button class="secondary">Save</button>
+    </form></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+<form class="card narrow stack" method="post" action="/admin/users">
+  <h2>Add a user</h2>
+  {{ m.csrf(login) }}
+  <label>Username <input name="username" autocomplete="off" maxlength="50" required></label>
+  <label>Password (at least 12 characters) <input name="password" type="password" autocomplete="new-password" minlength="12" required></label>
+  <label>Role <select name="role">{% for r in roles %}<option>{{ r }}</option>{% endfor %}</select></label>
+  <button>Add user</button>
+</form>
+{% endblock %}

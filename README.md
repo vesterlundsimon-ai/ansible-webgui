@@ -1,0 +1,285 @@
+# Ansible web GUI
+
+A self-hosted web GUI that shows which Rocky Linux 9 and RHEL 8 servers need
+attention. It runs as Docker containers on one Rocky Linux 9 server.
+
+**Phase 1 (this version) is read-only.** It shows servers, missing security
+updates and reboot status. Running playbooks comes in phase 2, patching in
+phase 3.
+
+- [How it works](#how-it-works)
+- [Install](#install)
+- [Connect a server](#connect-a-server)
+- [Everyday tasks](#everyday-tasks)
+- [Back up and restore](#back-up-and-restore)
+- [Upgrade and roll back](#upgrade-and-roll-back)
+- [Uninstall](#uninstall)
+- [Troubleshooting](#troubleshooting)
+- [Development](#development)
+
+## How it works
+
+| Container | Job | Can reach your servers |
+| --- | --- | --- |
+| proxy | HTTPS. The only published port | No |
+| web | Pages, login and roles | No |
+| scheduler | Queues the checks | No |
+| worker | Runs Ansible. The only one with the SSH key | Yes |
+| db | PostgreSQL: users, results, job queue | No |
+
+- The worker checks that servers are online every 5 minutes and does a full
+  check every 6 hours. Both playbooks are read-only. The full check refreshes
+  the dnf metadata cache on each server.
+- "Unknown" is never shown as zero. If a server's repositories can't be read,
+  the GUI says so.
+- Rocky advisory data can lag behind. "None listed" doesn't prove that a server
+  is secure, so look at its pending updates and its newest advisory date too.
+
+| Role | Can do |
+| --- | --- |
+| viewer | See servers and their details |
+| operator | Viewer rights, and start a check |
+| admin | Operator rights, manage users, see the audit log |
+
+## Install
+
+You need a Rocky Linux 9 server with 2 CPUs, 4 GB of memory and internet access
+to download images. Run everything as root.
+
+> **Warning:** installing Docker removes Podman and runc. Use a server that runs
+> no Podman containers.
+
+### 1. Install Docker
+
+These steps follow [Docker's instructions for Rocky Linux](https://docs.docker.com/engine/install/rockylinux/).
+
+```bash
+dnf -y remove podman runc
+dnf -y install dnf-plugins-core git
+dnf config-manager --add-repo https://download.docker.com/linux/rocky/docker-ce.repo
+dnf -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+```
+
+Turn on SELinux separation for containers before Docker starts. Skip this if
+`/etc/docker/daemon.json` already exists, and add the setting to it by hand.
+
+```bash
+mkdir -p /etc/docker
+echo '{"selinux-enabled": true}' > /etc/docker/daemon.json
+systemctl enable --now docker
+docker info --format '{{.SecurityOptions}}'   # must contain name=selinux
+getenforce                                    # must say Enforcing
+```
+
+### 2. Get the code and choose settings
+
+```bash
+git clone https://github.com/vesterlundsimon-ai/ansible-webgui /opt/ansible-webgui
+cd /opt/ansible-webgui
+cp .env.example .env
+vi .env
+```
+
+The repository is private, so git needs access to it, for example with a
+[deploy key](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys).
+In `.env`:
+
+- Set `LISTEN_IP` to the server's internal IP address. Docker's published ports
+  don't follow firewalld's normal zone rules, so this address decides who can
+  reach the GUI. Never use `0.0.0.0`.
+- Set `TIMEZONE`.
+- Leave `DATA_MODE=mock` for now.
+
+### 3. Create the secrets and the service
+
+```bash
+# For testing, with a self-signed certificate:
+deploy/install.sh
+
+# Or with a certificate from your internal CA. Put the full chain in cert.pem:
+deploy/install.sh --cert cert.pem --key key.pem
+```
+
+This generates a database password and an SSH key, encrypts them with
+`systemd-creds` in `/etc/ansible-webgui/credentials`, and installs
+`ansible-webgui.service`. The decrypted files exist only in memory while the
+service runs. Root on this server can always read them.
+
+### 4. Build and start
+
+```bash
+docker compose build
+systemctl enable --now ansible-webgui
+docker compose ps
+docker compose run --rm web python -m app.cli create-admin YOUR_NAME
+```
+
+Open `https://YOUR_LISTEN_IP`. You should see 26 invented servers under a yellow
+banner. Sign in and create the other users under **Users**.
+
+## Connect a server
+
+Do this with one test VM first. Nothing connects anywhere while `DATA_MODE=mock`.
+
+Run all commands in `/opt/ansible-webgui`. The examples use `web01.example.internal`.
+
+**1. Add the server** to `ansible/inventory/hosts.yml`, in `rocky9` or `rhel8`
+and in any other groups you want to filter on.
+
+**2. Save its SSH host key.** Then compare the fingerprint with the one shown by
+`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server itself. Stop if
+they differ.
+
+```bash
+docker compose run --rm -T worker ssh-keyscan -t ed25519 web01.example.internal >> ansible/known_hosts
+ssh-keygen -lf ansible/known_hosts
+```
+
+**3. Create the GUI's account on the server.** Use an existing login that has
+sudo. `-k` asks for its SSH password and `-K` for its sudo password.
+
+```bash
+docker compose run --rm worker ansible-playbook playbooks/bootstrap.yml \
+  -l web01.example.internal -e bootstrap_user=YOUR_LOGIN -k -K
+```
+
+This adds a user named `ansible`, its key, and `/etc/sudoers.d/ansible-webgui`.
+It changes no SSH settings and no other users, so your own access stays as it
+is. The last step proves that the new account works. If it fails, check whether
+`AllowUsers` or `AllowGroups` is set in the server's SSH configuration.
+
+If the server doesn't accept passwords, log in as you normally do and create the
+same user, key and sudoers file by hand. This prints the public key:
+`docker compose run --rm -T worker ssh-keygen -y -f /run/secrets/worker/ssh_key`
+
+**4. Test it, then show real servers in the GUI.**
+
+```bash
+docker compose run --rm worker ansible-playbook playbooks/collect.yml -l web01.example.internal
+sed -i 's/^DATA_MODE=.*/DATA_MODE=live/' .env
+systemctl restart ansible-webgui
+```
+
+The mock servers disappear. Commit the changed inventory and `known_hosts`.
+
+**To undo it on a server:** remove the server from the inventory, then run this on
+the server itself:
+
+```bash
+rm /etc/sudoers.d/ansible-webgui
+userdel -r ansible
+```
+
+## Everyday tasks
+
+| Task | Command, in `/opt/ansible-webgui` |
+| --- | --- |
+| See what is running | `docker compose ps` |
+| Read the logs | `docker compose logs --tail 100 worker` |
+| Restart | `systemctl restart ansible-webgui` |
+| Reset a lost admin password | `docker compose run --rm web python -m app.cli create-admin NAME` |
+| Replace the certificate | `deploy/install.sh --cert cert.pem --key key.pem`, then restart |
+| Add an Ansible Vault password | `deploy/install.sh --vault-password-file FILE`, then restart and delete FILE |
+
+Inventory changes are picked up by the next check. No restart is needed.
+
+Update the GUI's own server by hand. Later versions won't patch it, because a
+reboot would stop their own job.
+
+## Back up and restore
+
+Back up the database every day, and copy the file to another machine:
+
+```bash
+mkdir -p -m 0700 /var/backups/ansible-webgui
+docker compose exec -T db pg_dump -U webgui -Fc webgui \
+  > /var/backups/ansible-webgui/$(date +%F).dump
+```
+
+The backup holds usernames, password hashes and server details, so keep it
+private. The inventory and playbooks are in git. Also keep a copy of `.env`.
+
+The files in `/etc/ansible-webgui/credentials` can only be decrypted on the server
+that made them, so a copy is useless elsewhere. On a new server, let
+`deploy/install.sh` create new ones and run `bootstrap.yml` again for each server.
+
+To restore. **This replaces everything in the current database:**
+
+```bash
+docker compose stop web worker scheduler
+docker compose exec -T db pg_restore -U webgui -d webgui --clean --if-exists \
+  --no-owner --single-transaction < /var/backups/ansible-webgui/2026-01-31.dump
+systemctl restart ansible-webgui
+```
+
+## Upgrade and roll back
+
+The GUI is unavailable for about a minute. Your servers are not affected.
+
+```bash
+# Make a backup first, as described above.
+git rev-parse HEAD                  # note this for a rollback
+git pull
+docker compose build --pull
+docker compose pull db proxy
+deploy/install.sh                   # keeps your secrets, updates the service
+systemctl restart ansible-webgui
+docker compose ps
+```
+
+To roll back, run `git checkout OLD_COMMIT`, `docker compose build` and
+`systemctl restart ansible-webgui`, then restore the backup.
+
+Do these with care:
+
+- **PostgreSQL:** version 17 is fixed in `compose.yaml`. A newer major version
+  can't read the old files. Make a backup, remove the volume and restore.
+- **ansible-core:** 2.16 is the newest version that supports RHEL 8's Python.
+  Change it in `gui/pyproject.toml` only when your last RHEL 8 server is gone.
+
+## Uninstall
+
+**This deletes the database and the SSH key for good.**
+
+```bash
+systemctl disable --now ansible-webgui
+docker compose down --volumes
+rm -r /etc/ansible-webgui /etc/systemd/system/ansible-webgui.service \
+  /usr/local/libexec/ansible-webgui-place-secrets
+systemctl daemon-reload
+```
+
+## Troubleshooting
+
+| What you see | What to check |
+| --- | --- |
+| The service doesn't start | `journalctl -u ansible-webgui -n 50` |
+| "bind source path does not exist" | The secrets exist only while the service runs. Use `systemctl start ansible-webgui`, not `docker compose up` |
+| "Permission denied" in a container | `ausearch -m AVC -ts recent`. Don't turn SELinux off |
+| "Host key verification failed" | The host key is missing from `ansible/known_hosts` or has changed. Find out why before you replace it |
+| "No dnf repositories are enabled" | On RHEL, run `subscription-manager status` on that server |
+| "Checks have stopped running" | `docker compose logs worker scheduler` |
+
+## Development
+
+You need Python 3.12, [uv](https://docs.astral.sh/uv/) and Docker. The tests delete
+everything in the test database, so they refuse a database without "test" in its name.
+
+```bash
+uv venv -p 3.12 .venv && uv pip install -p .venv -e 'gui[worker,dev]'
+docker run -d --rm --name webgui-test -e POSTGRES_PASSWORD=test \
+  -e POSTGRES_DB=webgui_test -p 127.0.0.1:5432:5432 postgres:17
+source .venv/bin/activate
+cd gui && pytest && ruff check .
+```
+
+After a change in `app/models.py`, create a migration with
+`alembic revision --autogenerate`. After a change in `pyproject.toml`, run
+`gui/lock.sh`.
+
+| Path | Contents |
+| --- | --- |
+| `ansible/` | Inventory, playbooks and the read-only `node_status` module |
+| `gui/app/` | The application. `web.py` serves pages, `worker.py` runs jobs |
+| `gui/tests/` | Tests |
+| `deploy/` | HTTPS configuration, installer and secret handling |

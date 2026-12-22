@@ -1,0 +1,150 @@
+name: ansible-webgui
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  # Not "always": after a reboot the containers must wait for systemd to
+  # decrypt the secrets. See deploy/install.sh.
+  restart: on-failure
+  logging:
+    driver: json-file
+    options: {max-size: 10m, max-file: "3"}
+
+x-app-env: &app-env
+  DB_HOST: db
+  DB_PASSWORD_FILE: /run/secrets/app/db_password
+  DATA_MODE: ${DATA_MODE:-mock}
+  TIMEZONE: ${TIMEZONE:-UTC}
+  PING_INTERVAL_MINUTES: ${PING_INTERVAL_MINUTES:-5}
+  COLLECT_INTERVAL_MINUTES: ${COLLECT_INTERVAL_MINUTES:-360}
+  HISTORY_DAYS: ${HISTORY_DAYS:-90}
+  SESSION_HOURS: ${SESSION_HOURS:-10}
+
+x-app-secret: &app-secret
+  type: bind
+  source: ${SECRETS_DIR:-/run/ansible-webgui}/app
+  target: /run/secrets/app
+  read_only: true
+  bind: {selinux: z, create_host_path: false}
+
+services:
+  proxy:
+    <<: *hardening
+    image: nginxinc/nginx-unprivileged:stable
+    depends_on:
+      web: {condition: service_healthy}
+    ports:
+      - "${LISTEN_IP:-127.0.0.1}:${LISTEN_PORT:-443}:8443"
+    networks: [edge, front]
+    tmpfs: [/tmp]
+    volumes:
+      - type: bind
+        source: ./deploy/nginx.conf
+        target: /etc/nginx/conf.d/default.conf
+        read_only: true
+        bind: {selinux: Z, create_host_path: false}
+      - type: bind
+        source: ${SECRETS_DIR:-/run/ansible-webgui}/tls
+        target: /run/secrets/tls
+        read_only: true
+        bind: {selinux: Z, create_host_path: false}
+
+  web:
+    <<: *hardening
+    build: {context: ., target: web}
+    image: ansible-webgui-web
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    environment: *app-env
+    networks: [front, back]
+    tmpfs: [/tmp]
+    volumes: [*app-secret]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  worker:
+    <<: *hardening
+    build: {context: ., target: worker}
+    image: ansible-webgui-worker
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    environment: *app-env
+    init: true
+    stop_grace_period: 30s
+    # "outbound" is the only network that leads to your servers.
+    networks: [back, outbound]
+    tmpfs: [/tmp]
+    volumes:
+      - *app-secret
+      - type: bind
+        source: ${SECRETS_DIR:-/run/ansible-webgui}/worker
+        target: /run/secrets/worker
+        read_only: true
+        bind: {selinux: z, create_host_path: false}
+      - type: bind
+        source: ./ansible
+        target: /repo/ansible
+        read_only: true
+        bind: {selinux: z, create_host_path: false}
+
+  scheduler:
+    <<: *hardening
+    image: ansible-webgui-web
+    pull_policy: never
+    command: [python, -m, app.scheduler]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    environment: *app-env
+    networks: [back]
+    tmpfs: [/tmp]
+    volumes: [*app-secret]
+
+  migrate:
+    <<: *hardening
+    image: ansible-webgui-web
+    pull_policy: never
+    restart: "no"
+    command: [alembic, upgrade, head]
+    depends_on:
+      db: {condition: service_healthy}
+    environment: *app-env
+    networks: [back]
+    tmpfs: [/tmp]
+    volumes: [*app-secret]
+
+  db:
+    <<: *hardening
+    image: postgres:17
+    user: "999:999"
+    environment:
+      POSTGRES_USER: webgui
+      POSTGRES_DB: webgui
+      POSTGRES_PASSWORD_FILE: /run/secrets/db/password
+    networks: [back]
+    shm_size: 128m
+    tmpfs: [/tmp, "/var/run/postgresql:uid=999,gid=999"]
+    volumes:
+      - db:/var/lib/postgresql/data
+      - type: bind
+        source: ${SECRETS_DIR:-/run/ansible-webgui}/db
+        target: /run/secrets/db
+        read_only: true
+        bind: {selinux: Z, create_host_path: false}
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, webgui]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+networks:
+  edge:
+  outbound:
+  front: {internal: true}
+  back: {internal: true}
+
+volumes:
+  db:

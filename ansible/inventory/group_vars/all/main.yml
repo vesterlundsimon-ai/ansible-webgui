@@ -1,0 +1,6 @@
+---
+# The account created by playbooks/bootstrap.yml.
+ansible_user: ansible
+
+# RHEL 8 has Python 3.6 as its system Python. ansible-core 2.16 is the newest
+# version that supports it, so do not upgrade ansible-core while RHEL 8 remains.

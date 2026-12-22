@@ -1,0 +1,78 @@
+---
+# Run once per server, from the worker container. See "Connect a server" in
+# README.md. It needs an existing login with sudo on the server.
+#
+# It adds one user, that user's authorized_keys and one sudoers file. It does
+# not change sshd_config, other users or their keys, so existing access stays.
+#
+# --check: supported only for servers that already have the user. On a new
+# server the file tasks fail in check mode, because the user does not exist yet.
+- name: Create the account that the GUI connects with
+  hosts: all
+  gather_facts: false
+  become: true
+  # The inventory sets ansible_user to the account this play creates, so the
+  # existing login has to be given as bootstrap_user.
+  vars:
+    ansible_user: "{{ bootstrap_user }}"
+    webgui_account: ansible
+    webgui_key_file: "{{ lookup('ansible.builtin.env', 'ANSIBLE_PRIVATE_KEY_FILE') }}"
+  pre_tasks:
+    - name: Read the GUI's public key
+      ansible.builtin.command:
+        argv: [ssh-keygen, -y, -f, "{{ webgui_key_file }}"]
+      register: webgui_public_key
+      changed_when: false
+      check_mode: false
+      become: false
+      delegate_to: localhost
+      run_once: true
+      vars:
+        ansible_connection: local
+  tasks:
+    - name: Create the user
+      ansible.builtin.user:
+        name: "{{ webgui_account }}"
+        comment: Ansible web GUI
+        shell: /bin/bash
+        create_home: true
+        home: "/home/{{ webgui_account }}"
+
+    - name: Create the .ssh directory
+      ansible.builtin.file:
+        path: "/home/{{ webgui_account }}/.ssh"
+        state: directory
+        owner: "{{ webgui_account }}"
+        group: "{{ webgui_account }}"
+        mode: "0700"
+        setype: ssh_home_t
+
+    - name: Allow the GUI's key
+      ansible.builtin.copy:
+        content: "{{ webgui_public_key.stdout }}\n"
+        dest: "/home/{{ webgui_account }}/.ssh/authorized_keys"
+        owner: "{{ webgui_account }}"
+        group: "{{ webgui_account }}"
+        mode: "0600"
+        setype: ssh_home_t
+
+    - name: Allow sudo without a password
+      ansible.builtin.copy:
+        content: "{{ webgui_account }} ALL=(ALL) NOPASSWD: ALL\n"
+        dest: "/etc/sudoers.d/{{ webgui_account }}-webgui"
+        owner: root
+        group: root
+        mode: "0440"
+        validate: /usr/sbin/visudo -cf %s
+
+- name: Prove that the new account works
+  hosts: all
+  gather_facts: false
+  become: true
+  vars:
+    # Ignore the sudo password given with -K, because the new account has none.
+    ansible_become_password: ""
+    ansible_password: ""
+  tasks:
+    - name: Connect with the new account and use sudo
+      ansible.builtin.ping:

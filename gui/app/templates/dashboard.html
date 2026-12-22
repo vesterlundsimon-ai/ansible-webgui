@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block main %}
+<div class="title-row">
+  <h1>Servers</h1>
+  {% if can_operate %}
+  <form method="post" action="/check">{{ m.csrf(login) }}<button>Check all now</button></form>
+  {% endif %}
+</div>
+<form id="filters" class="filters" method="get" action="/"
+      hx-get="/" hx-target="#nodes" hx-swap="outerHTML" hx-trigger="change, input changed delay:300ms, submit" hx-push-url="true">
+  <label>Search <input type="search" name="search" value="{{ filters.search }}" placeholder="Server name"></label>
+  <label>Group
+    <select name="group">
+      <option value="">All groups</option>
+      {% for group in groups %}<option{% if group == filters.group %} selected{% endif %}>{{ group }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Sort by
+    <select name="sort">
+      {% for key, label in sorts.items() %}<option value="{{ key }}"{% if key == filters.sort %} selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+  </label>
+  <label class="check"><input type="checkbox" name="attention" value="true"{% if filters.attention %} checked{% endif %}> Needs attention only</label>
+  <noscript><button>Apply</button></noscript>
+</form>
+{% include "_nodes.html" %}
+{% endblock %}

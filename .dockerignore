@@ -1,0 +1,6 @@
+*
+!gui/app
+!gui/migrations
+!gui/alembic.ini
+!gui/requirements-*.txt
+**/__pycache__

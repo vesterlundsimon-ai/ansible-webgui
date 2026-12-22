@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% set n = view.node %}
+{% block title %}{{ n.name }}{% endblock %}
+{% block main %}
+<p><a href="/">All servers</a></p>
+<h1>{{ n.name }}</h1>
+{% if n.check_error %}<p class="alert">The last check failed: {{ n.check_error }}{% if n.last_check_at %} The details below are from {{ n.last_check_at|time }}.{% endif %}</p>{% endif %}
+{% if n.updates_error %}<p class="alert">Updates could not be read: {{ n.updates_error }}</p>{% endif %}
+{% if n.repo_warnings %}<p class="alert">These repositories could not be reached, so updates may be missing: {{ n.repo_warnings|join(", ") }}</p>{% endif %}
+<dl class="facts card">
+  <div><dt>Status</dt><dd>{{ m.online(n) }}</dd></div>
+  <div><dt>Last seen</dt><dd>{{ m.when(n.last_seen_at) }}</dd></div>
+  <div><dt>Last successful check</dt><dd>{{ m.when(n.last_check_at) }}</dd></div>
+  <div><dt>Groups</dt><dd>{{ n.groups|join(", ") or "None" }}</dd></div>
+  <div><dt>Operating system</dt><dd>{{ n.os_name or "Unknown" }} {{ n.os_version or "" }}</dd></div>
+  <div><dt>Running kernel</dt><dd class="mono">{{ n.kernel or "Unknown" }}</dd></div>
+  <div><dt>Reboot</dt><dd>{% if n.reboot_required is none %}Unknown{% elif n.reboot_required %}<strong>Needed</strong> after updates to {{ n.reboot_reasons|join(", ") }}{% else %}Not needed{% endif %}</dd></div>
+  <div><dt>Newest advisory in its repositories</dt><dd>{{ n.newest_advisory_at|time if n.newest_advisory_at else "None found" }}</dd></div>
+</dl>
+
+<h2>Missing security updates{% if n.security_advisories is not none %} ({{ n.security_advisories }}){% endif %}</h2>
+{% if n.security_advisories is none %}
+<p class="empty">Unknown.</p>
+{% elif not n.advisories %}
+<p class="empty">No advisories are listed. Advisory data can lag behind, so also look at the pending updates below.</p>
+{% else %}
+<div class="table-wrap"><table>
+  <thead><tr><th>Severity</th><th>Advisory</th><th>CVE</th><th>Fixed in</th><th>Published</th></tr></thead>
+  <tbody>
+  {% for a in n.advisories %}
+  <tr>
+    <td>{{ m.severity(a.severity) }}</td>
+    <td><span class="mono">{{ a.id }}</span><div class="muted small">{{ a.title }}</div></td>
+    <td class="mono">{% for cve in a.cves %}<div>{{ cve }}</div>{% else %}None listed{% endfor %}</td>
+    <td class="mono">{% for package in a.packages %}<div>{{ package }}</div>{% endfor %}</td>
+    <td>{{ a.issued[:10] if a.issued else "Unknown" }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% endif %}
+
+<h2>All pending updates{% if n.pending_updates is not none %} ({{ n.pending_updates }}){% endif %}</h2>
+{% if n.pending_updates is none %}
+<p class="empty">Unknown.</p>
+{% elif not n.updates %}
+<p class="empty">Everything is up to date.</p>
+{% else %}
+<div class="table-wrap"><table>
+  <thead><tr><th>Package</th><th>Installed</th><th>Available</th><th>Repository</th></tr></thead>
+  <tbody>
+  {% for u in n.updates %}
+  <tr><td class="mono">{{ u.name }}.{{ u.arch }}</td><td class="mono">{{ u.installed }}</td><td class="mono">{{ u.version }}</td><td>{{ u.repo }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% endif %}
+
+<h2>Job history</h2>
+{% if history %}
+<div class="table-wrap"><table>
+  <thead><tr><th>Time</th><th>Job</th><th>Started by</th><th>Result</th></tr></thead>
+  <tbody>
+  {% for item, job in history %}
+  <tr><td>{{ item.at|time }}</td><td>Status check</td><td>{{ job.requested_by or "Schedule" }}</td>
+  <td>{{ {"ok": "Succeeded", "failed": "Failed", "unreachable": "Offline"}[item.status] }}{% if item.message %}<div class="muted small">{{ item.message }}</div>{% endif %}</td></tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}<p class="empty">No jobs yet.</p>{% endif %}
+{% endblock %}
