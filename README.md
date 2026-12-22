@@ -119,7 +119,9 @@ banner. Sign in and create the other users under **Users**.
 
 ## Connect a server
 
-Do this with one test VM first. Nothing connects anywhere while `DATA_MODE=mock`.
+Do this with one test VM first. Nothing connects anywhere while `DATA_MODE=mock`. For
+more servers on AWS, see
+[Add many servers](#add-many-servers-with-aws-systems-manager) after that.
 
 Run all commands in `/opt/ansible-webgui`. The examples use `web01.example.internal`.
 
@@ -194,6 +196,73 @@ sudo visudo -cf /etc/sudoers.d/ansible-webgui
 ```
 
 Then continue with step 4.
+
+### Add many servers with AWS Systems Manager
+
+For servers that are listed in **Systems Manager > Fleet Manager**. AWS runs one script
+on all of them as root, so you don't need an SSH login. The GUI server gets no AWS access.
+Do one server first, then a few test servers, then the rest.
+
+> **Warning:** the script gives the GUI's key full root access to every server you select.
+
+Each server needs a security group that allows port 22 from the GUI server. Nothing
+else has to be opened.
+
+**1. Print the script** on the GUI server, and copy all of it:
+
+```bash
+cd /opt/ansible-webgui
+deploy/add-servers.sh script
+# If SSH only allows one group on some servers, for example infra:
+deploy/add-servers.sh script --ssh-group infra
+```
+
+It contains the GUI's public key and no secrets. With `--ssh-group`, the account joins
+that group only on servers where SSH requires it. Check first that the group gives no
+rights elsewhere that you don't want it to have.
+
+**2. Run it in AWS.** Open **Systems Manager > Run Command > Run command**.
+
+- Command document: `AWS-RunShellScript`. Paste the script into **Commands**.
+- Targets: choose the servers by hand, or by tag.
+- Rate control: concurrency 5, error threshold 3.
+- Note the command ID.
+
+The script checks the server first, and changes nothing if something is in the way. It
+is safe to run again.
+
+**3. Collect the output.** Open AWS CloudShell in the same region, and put in your
+command ID:
+
+```bash
+ID=11111111-2222-3333-4444-555555555555
+aws ssm list-command-invocations --command-id $ID --details \
+  --query 'CommandInvocations[].CommandPlugins[].[Output]' --output text | grep WEBGUI
+# Servers that AWS could not reach print nothing. This shows them:
+aws ssm list-command-invocations --command-id $ID \
+  --query 'CommandInvocations[].[InstanceId,StatusDetails]' --output text
+```
+
+You get one line for each server, with its name, address, system and SSH host key. The
+key comes through AWS and not over SSH, so you don't have to compare fingerprints.
+
+**4. Import it.** On the GUI server, run `cat > /root/servers.txt`, paste the lines, and
+press Enter and Ctrl+D. To use another name in the GUI, change the word after `ok`. Then:
+
+```bash
+deploy/add-servers.sh import /root/servers.txt
+# To also put these servers in other groups that exist in hosts.yml:
+deploy/add-servers.sh import /root/servers.txt --group web
+```
+
+It connects to each new server and adds only the ones that work to `hosts.yml` and
+`known_hosts`. It lists the others with the reason. Fix those and import the same file
+again: servers that are already there are skipped. A copy of the old files is saved in
+`/var/backups/ansible-webgui`. Commit the changed files.
+
+To go back, copy the saved files over the new ones with `cp`, and remove the account from
+the servers as described under [Undo it](#undo-it). You can send those commands with Run
+Command too.
 
 ### AllowUsers and AllowGroups
 

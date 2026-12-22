@@ -67,6 +67,20 @@ all:
     }
 
 
+def test_ssh_refuses_unknown_host_keys(live, tmp_path):
+    """ansible-runner turns the check off by itself, whatever ansible.cfg says."""
+    ssh, log = tmp_path / "ssh", tmp_path / "log"
+    ssh.write_text(
+        f'#!/bin/sh\necho "$@" >> {log}\necho Host key verification failed. >&2; exit 255\n'
+    )
+    ssh.chmod(0o755)
+    inventory = f"all: {{hosts: {{a: {{ansible_ssh_executable: {ssh}}}}}}}"
+    [result] = run_check(live(inventory), JobKind.PING, ["a"], lambda: False)
+    assert result.outcome == "unreachable" and "known_hosts has no key" in result.message
+    assert "UserKnownHostsFile" in log.read_text()
+    assert "StrictHostKeyChecking=no" not in log.read_text()
+
+
 def test_known_secrets_are_masked(live):
     settings = live("all: {}")
     settings.vault_password_file.write_text("hunter2-vault\n")

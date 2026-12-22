@@ -32,6 +32,8 @@ class RunFailed(Exception):
 def ansible_environment(settings: Settings) -> dict[str, str]:
     env = {
         "ANSIBLE_NOCOLOR": "1",
+        # ansible-runner turns this off unless it is set here, whatever ansible.cfg says.
+        "ANSIBLE_HOST_KEY_CHECKING": "True",
         "ANSIBLE_CONFIG": str(settings.ansible_dir / "ansible.cfg"),
         "ANSIBLE_PRIVATE_KEY_FILE": str(settings.ssh_key_file),
         "ANSIBLE_SSH_COMMON_ARGS": f"-o UserKnownHostsFile={settings.ansible_dir}/known_hosts",
@@ -146,6 +148,11 @@ def result_from_event(event: dict[str, Any]) -> HostResult | None:
 
 
 def _tidy(text: str, settings: Settings) -> str:
+    if "Host key verification failed" in text:
+        return (
+            "Host key verification failed. ansible/known_hosts has no key for this server, or a "
+            "different one. Find out why before you change it."
+        )
     text = " ".join(mask_secrets(text, settings).split())
     return text if len(text) <= MAX_MESSAGE else text[: MAX_MESSAGE - 1] + "…"
 
