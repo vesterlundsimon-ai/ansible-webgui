@@ -4,3 +4,17 @@ ansible_user: ansible
 
 # RHEL 8 has Python 3.6 as its system Python. ansible-core 2.16 is the newest
 # version that supports it, so do not upgrade ansible-core while RHEL 8 remains.
+
+# Settings for playbooks/patch.yml. To change one for a group or a server, set it in
+# group_vars/GROUP/main.yml or host_vars/SERVER.yml.
+#
+# Services that must run after patching, on top of those that ran before it. Use
+# full names, such as httpd.service.
+patch_required_services: []
+# Services that may be down after patching.
+patch_ignored_services: []
+# Free space needed on /, /usr and /var, and on /boot if a new kernel is installed.
+patch_min_free_mb: 1024
+patch_min_free_boot_mb: 200
+# How many seconds a server may take to come back after a reboot.
+patch_reboot_timeout: 900

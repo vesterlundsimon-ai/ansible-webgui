@@ -9,16 +9,7 @@
 <form method="post" action="/playbooks/{{ playbook.name }}">
   {{ m.csrf(login) }}
   <p class="muted">This playbook runs on <span class="mono">{{ playbook.hosts }}</span>. Servers outside that are left out. You see the exact list before anything runs.</p>
-  <fieldset class="card"><legend>Groups</legend>
-    <div class="choices">
-    {% for name, count in groups %}<label class="check"><input type="checkbox" name="group" value="{{ name }}"> {{ name }} <span class="muted">({{ count }})</span></label>{% else %}<span class="muted">No groups</span>{% endfor %}
-    </div>
-  </fieldset>
-  <fieldset class="card"><legend>Servers</legend>
-    <div class="choices">
-    {% for n in nodes %}<label class="check"><input type="checkbox" name="host" value="{{ n.name }}"> {{ n.name }}{% if n.online is false %} <span class="muted">(offline)</span>{% endif %}</label>{% else %}<span class="muted">No servers</span>{% endfor %}
-    </div>
-  </fieldset>
+  {% include '_choose.html' %}
   <fieldset class="card"><legend>How to run</legend>
     <label class="check"><input type="radio" name="mode" value="check" checked> Check mode: show what would change, without changing it</label>
     <label class="check"><input type="radio" name="mode" value="real"> Real run: make the changes</label>

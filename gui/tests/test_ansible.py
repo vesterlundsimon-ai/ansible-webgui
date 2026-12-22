@@ -88,7 +88,9 @@ def test_check_playbooks_stay_read_only():
                 assert set(task) - {"name", "timeout"} <= allowed
 
 
-@pytest.mark.parametrize("name", ["ping", "collect", "bootstrap", "disk-space", "time-sync"])
+@pytest.mark.parametrize(
+    "name", ["ping", "collect", "bootstrap", "disk-space", "time-sync", "patch"]
+)
 def test_playbook_syntax(name):
     folder = ROOT / "ansible"
     subprocess.run(

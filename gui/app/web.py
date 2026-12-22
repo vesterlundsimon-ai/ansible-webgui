@@ -2,6 +2,7 @@
 
 import re
 import secrets
+from collections import Counter
 from datetime import datetime, timedelta
 from itertools import groupby
 from operator import itemgetter
@@ -18,7 +19,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, joinedload, undefer
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app import dashboard, jobs, security
+from app import dashboard, jobs, patching, security
 from app.config import get_settings
 from app.db import get_session
 from app.jobs import enqueue
@@ -26,6 +27,7 @@ from app.models import (
     ACTIVE,
     AuditEvent,
     HostLock,
+    HostStatus,
     Job,
     JobHost,
     JobKind,
@@ -81,6 +83,8 @@ def format_duration(job: Job) -> str:
     return f"{seconds // 3600} h {seconds % 3600 // 60} min"
 
 
+# These say nothing about what happened to a server.
+HIDDEN = (HostStatus.PLANNED, HostStatus.EXCLUDED)
 STATUS_LABELS = {
     JobStatus.REQUESTED: "Preparing",
     JobStatus.PREPARING: "Preparing",
@@ -338,7 +342,7 @@ def show_node(request: Request, session: Database, login: Viewer, node_id: int) 
     history = session.execute(
         select(JobHost, Job)
         .join(Job)
-        .where(JobHost.node_id == node_id, JobHost.status != "planned")
+        .where(JobHost.node_id == node_id, JobHost.status.not_in(HIDDEN))
         .order_by(JobHost.at.desc())
         .limit(20)
     ).all()
@@ -371,11 +375,7 @@ def run_form(
     playbook = session.get(Playbook, name)
     if playbook is None or playbook.problem:
         raise HTTPException(404, "This playbook can't be run from here.")
-    nodes = session.scalars(select(Node).where(Node.active).order_by(Node.name)).all()
-    groups: dict[str, int] = {}
-    for node in nodes:
-        for group in node.groups:
-            groups[group] = groups.get(group, 0) + 1
+    nodes, groups = choices(session)
     return render(
         request,
         "run.html",
@@ -383,9 +383,21 @@ def run_form(
         status=400 if error else 200,
         playbook=playbook,
         nodes=nodes,
-        groups=sorted(groups.items()),
+        groups=groups,
         error=error,
     )
+
+
+def choices(session: Session) -> tuple[list[Node], list[tuple[str, int]]]:
+    """The servers and groups that can be ticked."""
+    nodes = session.scalars(select(Node).where(Node.active).order_by(Node.name)).all()
+    groups = Counter(group for node in nodes for group in node.groups)
+    return nodes, sorted(groups.items())
+
+
+def is_known(session: Session, groups: list[str], hosts: list[str]) -> bool:
+    nodes, known_groups = choices(session)
+    return dict(known_groups).keys() >= set(groups) and {n.name for n in nodes} >= set(hosts)
 
 
 @app.get("/playbooks/{name}")
@@ -410,14 +422,7 @@ def prepare_run(
     if not groups and not hosts:
         return run_form(request, session, login, name, "Choose at least one group or server.")
     playbook = session.get(Playbook, name)
-    nodes = session.scalars(select(Node).where(Node.active)).all()
-    known_groups = {g for node in nodes for g in node.groups}
-    if (
-        playbook is None
-        or playbook.problem
-        or not known_groups.issuperset(groups)
-        or not {node.name for node in nodes}.issuperset(hosts)
-    ):
+    if playbook is None or playbook.problem or not is_known(session, groups, hosts):
         raise HTTPException(400, "The playbook or a server is no longer available. Start again.")
     job = Job(
         kind=JobKind.PLAYBOOK,
@@ -426,6 +431,77 @@ def prepare_run(
         playbook=name,
         check_mode=mode == "check",
         selection={"groups": groups, "hosts": hosts},
+    )
+    session.add(job)
+    session.commit()
+    return RedirectResponse(f"/jobs/{job.id}", 303)
+
+
+# --- Patching ----------------------------------------------------------------
+
+
+def patch_form(
+    request: Request, session: Session, login: LoginSession, host: str = "", error: str = ""
+) -> HTMLResponse:
+    nodes, groups = choices(session)
+    return render(
+        request,
+        "patch.html",
+        login,
+        status=400 if error else 200,
+        nodes=nodes,
+        groups=groups,
+        chosen=host,
+        error=error,
+        updates=patching.UPDATES,
+        reboot=patching.REBOOT,
+        sizes=patching.BATCH_SIZES,
+    )
+
+
+@app.get("/patch")
+def choose_patch(
+    request: Request, session: Database, login: Operator, host: str = ""
+) -> HTMLResponse:
+    return patch_form(request, session, login, host)
+
+
+@app.post("/patch")
+def prepare_patch(
+    request: Request,
+    session: Database,
+    login: OperatorForm,
+    updates: Annotated[str, Form()] = "",
+    reboot: Annotated[str, Form()] = "",
+    size: Annotated[int, Form()] = 0,
+    first: Annotated[str, Form()] = "",
+    group: Annotated[list[str] | None, Form()] = None,
+    host: Annotated[list[str] | None, Form()] = None,
+) -> Response:
+    """Ask the worker for a preview. Nothing is installed yet."""
+    groups, hosts = group or [], host or []
+    if (
+        updates not in patching.UPDATES
+        or reboot not in patching.REBOOT
+        or size not in patching.BATCH_SIZES
+        or not is_known(session, groups, [*hosts, *([first] if first else [])])
+    ):
+        raise HTTPException(400, "A choice or a server is no longer available. Start again.")
+    if not groups and not hosts:
+        error = "Choose at least one group or server."
+        return patch_form(request, session, login, error=error)
+    if first and first not in hosts:
+        node = session.scalars(select(Node).where(Node.name == first)).one()
+        if not set(groups).intersection(node.groups):
+            error = f"{first} should go first, but it isn't one of the chosen servers."
+            return patch_form(request, session, login, error=error)
+    job = Job(
+        kind=JobKind.PLAYBOOK,
+        status=JobStatus.REQUESTED,
+        requested_by=login.user.username,
+        playbook=patching.PLAYBOOK,
+        selection={"groups": groups, "hosts": hosts},
+        options={"updates": updates, "reboot": reboot, "size": size, "first": first or None},
     )
     session.add(job)
     session.commit()
@@ -447,7 +523,10 @@ def list_jobs(
     request: Request, session: Database, login: Viewer, page: Annotated[int, Query(ge=1)] = 1
 ) -> HTMLResponse:
     host_count = (
-        select(func.count()).where(JobHost.job_id == Job.id).correlate(Job).scalar_subquery()
+        select(func.count())
+        .where(JobHost.job_id == Job.id, JobHost.status != HostStatus.EXCLUDED)
+        .correlate(Job)
+        .scalar_subquery()
     )
     rows = session.execute(
         select(Job, host_count)
@@ -468,8 +547,10 @@ def show_job(request: Request, session: Database, login: Viewer, job_id: int) ->
         .join(Node)
         .options(joinedload(JobHost.node))
         .where(JobHost.job_id == job_id)
-        .order_by(Node.name)
+        .order_by(JobHost.batch, Node.name)
     ).all()
+    left_out = [item for item in hosts if item.status == HostStatus.EXCLUDED]
+    hosts = [item for item in hosts if item.status != HostStatus.EXCLUDED]
     playbook = session.get(Playbook, job.playbook)
     partial = "hx-request" in request.headers
     return render(
@@ -478,6 +559,9 @@ def show_job(request: Request, session: Database, login: Viewer, job_id: int) ->
         login,
         job=job,
         hosts=hosts,
+        left_out=left_out,
+        to_confirm=",".join(planned_hosts(session, job_id)),
+        patch_labels={**patching.UPDATES, **patching.REBOOT},
         warnings=playbook.warnings if playbook else [],
         active=job.status in ACTIVE,
         mine=job.requested_by == login.user.username,
@@ -485,6 +569,15 @@ def show_job(request: Request, session: Database, login: Viewer, job_id: int) ->
         still_locked=job.status == JobStatus.INTERRUPTED and holds_locks(session, job_id),
         partial=partial,
     )
+
+
+def planned_hosts(session: Session, job_id: int) -> list[str]:
+    query = (
+        select(Node.name)
+        .join(JobHost)
+        .where(JobHost.job_id == job_id, JobHost.status == HostStatus.PLANNED)
+    )
+    return list(session.scalars(query.order_by(Node.name)))
 
 
 def holds_locks(session: Session, job_id: int) -> bool:
@@ -500,7 +593,7 @@ def run_blockers(session: Session, job: Job) -> list[tuple[str, int]]:
             select(Node.name, HostLock.job_id)
             .join(HostLock, HostLock.node_id == Node.id)
             .join(JobHost, JobHost.node_id == Node.id)
-            .where(JobHost.job_id == job.id)
+            .where(JobHost.job_id == job.id, JobHost.status == HostStatus.PLANNED)
             .order_by(Node.name)
         )
     ]
@@ -532,6 +625,9 @@ def show_source(request: Request, session: Database, login: Operator, job_id: in
 
 
 def describe(job: Job) -> str:
+    if o := job.options:
+        choices = f"{patching.UPDATES[o['updates']]}, {patching.REBOOT[o['reboot']]}"
+        return f"job {job.id}: patching ({choices})"
     return f"job {job.id}: {job.playbook} ({'check mode' if job.check_mode else 'real run'})"
 
 
@@ -548,9 +644,7 @@ def confirm_run(
     username = login.user.username
     if job.requested_by != username:
         raise HTTPException(403, "Only the person who prepared this run can confirm it.")
-    names = session.scalars(
-        select(Node.name).join(JobHost).where(JobHost.job_id == job_id).order_by(Node.name)
-    ).all()
+    names = planned_hosts(session, job_id)
     # The form carries the list that was on screen, so that is what gets confirmed.
     if hosts != ",".join(names):
         raise HTTPException(409, "The list of servers has changed. Start again.")

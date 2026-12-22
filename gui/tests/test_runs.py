@@ -161,7 +161,7 @@ def test_confirmation_expires(servers, settings, log_in_as):
     anna = log_in_as(Role.OPERATOR)
     page = request_run(anna, settings, host=["mock-web01"])
     with transaction() as session:
-        session.execute(text("UPDATE jobs SET created_at = created_at - interval '16 minutes'"))
+        session.execute(text("UPDATE jobs SET ready_at = ready_at - interval '16 minutes'"))
     form = {"hosts": "mock-web01", "checked": "true"}
     assert anna.submit(f"{page}/confirm", **form).status_code == 409
     with transaction() as session:

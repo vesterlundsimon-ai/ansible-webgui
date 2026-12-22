@@ -1,7 +1,7 @@
 """Runs queued jobs. Run with: python -m app.worker
 
 This is the only process that holds the SSH key and the vault password. It has
-one thread for status checks, one for preparing runs and a few for running
+one thread for status checks, two for preparing runs and a few for running
 playbooks, so that a long playbook doesn't stop the checks.
 """
 
@@ -11,12 +11,15 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
+from itertools import groupby
 from pathlib import Path
 
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from app import patching
 from app.catalog import find_playbook, read_catalog, snapshot, sync_catalog
 from app.config import Settings, get_settings
 from app.db import transaction
@@ -31,10 +34,11 @@ from app.jobs import (
     recover,
 )
 from app.mock import mock_results, mock_run
-from app.models import Job, JobHost, JobKind, JobOutput, JobStatus, Node
+from app.models import HostStatus, Job, JobHost, JobKind, JobOutput, JobStatus, Node
 from app.results import store_results, store_run, sync_inventory
 from app.runner import (
     RunFailed,
+    RunResult,
     clean_output,
     list_target_hosts,
     read_inventory,
@@ -47,6 +51,8 @@ log = logging.getLogger("worker")
 POLL_SECONDS = 1
 MAX_OUTPUT = 5_000_000
 MAX_SOURCE = 200_000
+PREVIEW_TIMEOUT = 1800
+BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 stop = threading.Event()
 
 
@@ -94,7 +100,7 @@ def prepare_once(settings: Settings) -> bool:
         job = claim_preparation(session)
         if job is None:
             return False
-        job_id, playbook, selection = job.id, job.playbook, job.selection
+        job_id, playbook, selection, options = job.id, job.playbook, job.selection, job.options
 
     def prepare() -> None:
         with tempfile.TemporaryDirectory(prefix="prepare-") as workdir:
@@ -102,19 +108,34 @@ def prepare_once(settings: Settings) -> bool:
             digest = snapshot(settings.ansible_dir, copy)
             copied = snapshot_settings(settings, copy)
             inventory = read_inventory(copied)
-            hosts = resolve(copied, playbook, selection, inventory)
+            hosts = resolve(copied, playbook, selection, inventory, patch=bool(options))
             source = (copy / "playbooks" / playbook).read_text()[:MAX_SOURCE]
+            with transaction() as session:
+                sync_inventory(session, inventory)
+            if options:
+                rows = preview_patch(copied, job_id, hosts, options)
+                if rows is None:
+                    return  # Cancelled, or the worker is stopping.
+            else:
+                rows = [{"host": host, "status": HostStatus.PLANNED} for host in hosts]
         source = clean_output(source, settings)
+        planned = any(row["status"] == HostStatus.PLANNED for row in rows)
+        values = {"digest": digest, "source": source}
+        if planned:
+            values |= {"status": JobStatus.READY, "ready_at": func.now()}
+        else:
+            error = "There is nothing to do on these servers. See the reason for each one."
+            values |= {"status": JobStatus.FAILED, "error": error, "finished_at": func.now()}
         with transaction() as session:
-            sync_inventory(session, inventory)
-            ids = session.scalars(select(Node.id).where(Node.name.in_(hosts))).all()
+            ids = {name: node_id for name, node_id in session.execute(select(Node.name, Node.id))}
             changed = session.execute(
                 update(Job)
                 .where(Job.id == job_id, Job.status == JobStatus.PREPARING)
-                .values(status=JobStatus.READY, digest=digest, source=source)
+                .values(values)
             )
             if changed.rowcount:  # Otherwise it was cancelled meanwhile.
-                session.add_all(JobHost(job_id=job_id, node_id=i, status="planned") for i in ids)
+                for row in rows:
+                    session.add(JobHost(job_id=job_id, node_id=ids[row.pop("host")], **row))
 
     error = describe_error(job_id, prepare)
     if error:
@@ -128,14 +149,66 @@ def prepare_once(settings: Settings) -> bool:
     return True
 
 
+def preview_patch(
+    settings: Settings, job_id: int, hosts: list[str], options: dict
+) -> list[dict] | None:
+    """Do a dry run on every server. Returns the job's rows, or None when cancelled."""
+
+    def cancelled() -> bool:
+        with transaction() as session:
+            status = session.scalar(select(Job.status).where(Job.id == job_id))
+        return stop.is_set() or status != JobStatus.PREPARING
+
+    execute = mock_run if settings.mock_data else run_playbook
+    result = execute(
+        replace(settings, run_timeout=PREVIEW_TIMEOUT),
+        patching.PLAYBOOK,
+        hosts,
+        True,
+        lambda _: None,
+        cancelled,
+        patching.variables(options, len(hosts)),
+    )
+    if result.status == "canceled":
+        return None
+    if result.status == "timeout":
+        raise RunFailed("The preview took too long. Try fewer servers.")
+
+    own_boot_id = BOOT_ID.read_text().strip()
+    rows, planned = [], []
+    for host in hosts:
+        row = {"host": host, "status": HostStatus.EXCLUDED}
+        report = result.plans.get(host)
+        if report:
+            row["plan"] = patching.make_plan(report, options, report["os_version"])
+        if message := result.messages.get(host):
+            row["message"] = message
+        elif not report:
+            row["message"] = "The preview returned no result."
+        elif report["boot_id"] == own_boot_id:
+            row["message"] = "The GUI runs on this server, so update it by hand."
+        elif reason := patching.reason_to_leave_out(row["plan"]):
+            row["message"] = reason
+        else:
+            row["status"] = HostStatus.PLANNED
+            planned.append(host)
+        rows.append(row)
+    turns = patching.batches(planned, options["first"], options["size"])
+    turn = {host: number for number, batch in enumerate(turns) for host in batch}
+    for row in rows:
+        row["batch"] = turn.get(row["host"])
+    return rows
+
+
 def resolve(
-    settings: Settings, playbook: str, selection: dict, inventory: dict[str, list[str]]
+    settings: Settings, playbook: str, selection: dict, inventory: dict[str, list[str]], patch: bool
 ) -> list[str]:
     """Turn the ticked groups and hosts into the exact list of servers."""
-    entry = find_playbook(settings.ansible_dir, playbook)
-    if entry is None:
+    # patch.yml is hidden from the list, because it has its own page.
+    entry = None if patch else find_playbook(settings.ansible_dir, playbook)
+    if entry is None and not patch:
         raise RunFailed("This playbook is no longer in the repository.")
-    if entry.problem:
+    if entry and entry.problem:
         raise RunFailed(f"This playbook can't run from the GUI. {entry.problem}")
     groups, wanted = set(selection["groups"]), set(selection["hosts"])
     if missing := wanted - set(inventory):
@@ -143,7 +216,8 @@ def resolve(
     chosen = [h for h, of in inventory.items() if h in wanted or groups.intersection(of)]
     hosts = list_target_hosts(settings, playbook, chosen)
     if not hosts:
-        raise RunFailed(f"This playbook runs on “{entry.hosts}”, which matches none of them.")
+        pattern = entry.hosts if entry else "all"
+        raise RunFailed(f"This playbook runs on “{pattern}”, which matches none of them.")
     return hosts
 
 
@@ -197,14 +271,25 @@ def run_once(settings: Settings) -> bool:
         if job is None:
             return False
         job_id, playbook, check_mode, digest = job.id, job.playbook, job.check_mode, job.digest
-        hosts = session.scalars(
-            select(Node.name).join(JobHost).where(JobHost.job_id == job_id).order_by(Node.name)
+        options = job.options
+        session.flush()
+        rows = session.execute(
+            select(Node.name, JobHost.batch)
+            .join(JobHost)
+            .where(
+                JobHost.job_id == job_id,
+                JobHost.status.in_([HostStatus.PLANNED, HostStatus.RUNNING]),
+            )
+            .order_by(JobHost.batch, Node.name)
         ).all()
+    hosts = [name for name, _ in rows]
+    # An ordinary playbook has one batch. It can have its own "serial" inside.
+    turns = [[name for name, _ in group] for _, group in groupby(rows, key=lambda row: row[1])]
     log.info("Job %s started %s on %s servers", job_id, playbook, len(hosts))
-    output, result, started = Output(job_id), None, False
+    output, result, started, completed = Output(job_id), None, False, False
 
     def run() -> None:
-        nonlocal result, started
+        nonlocal result, started, completed
         with tempfile.TemporaryDirectory(prefix="snapshot-") as workdir:
             copy = Path(workdir) / "ansible"
             if snapshot(settings.ansible_dir, copy) != digest:
@@ -214,11 +299,34 @@ def run_once(settings: Settings) -> bool:
                 )
             copied = snapshot_settings(settings, copy)
             # The files are the same, but an inventory can also be a script.
-            if set(list_target_hosts(copied, playbook, list(hosts))) != set(hosts):
+            if set(list_target_hosts(copied, playbook, hosts)) != set(hosts):
                 raise RunFailed("Nothing was run. The list of servers has changed.")
             started = True
             execute = mock_run if settings.mock_data else run_playbook
-            result = execute(copied, playbook, list(hosts), check_mode, output.add, output.poll)
+            if not options:
+                result = execute(copied, playbook, hosts, check_mode, output.add, output.poll)
+                completed = True
+                return
+            for batch in turns:
+                output.saved_at = 0  # Ask the database now whether someone pressed Stop.
+                if output.poll():
+                    return
+                persist(lambda session, batch=batch: start_batch(session, job_id, batch))
+                if stop.is_set():
+                    return
+                names = ", ".join(batch)
+                output.add(f"\n===== Batch {turns.index(batch) + 1} of {len(turns)}: {names} =====")
+                # Stopping halfway through an update is dangerous, so a person can
+                # only stop a patch run between two batches.
+                result = execute(
+                    copied, playbook, batch, False, output.add,
+                    lambda: output.poll() and stop.is_set(),
+                    patching.variables(options, len(batch)),
+                )  # fmt: skip
+                if result.status != "successful":
+                    return
+                persist(lambda session, done=result: finish_batch(session, job_id, done))
+            completed = True
 
     error = describe_error(job_id, run)
 
@@ -226,17 +334,16 @@ def run_once(settings: Settings) -> bool:
         output.save(session)
         job = session.get(Job, job_id)
         if result:
-            store_run(session, job_id, result.stats)
+            store_run(session, job_id, result.stats, result.messages if options else None)
+            session.flush()
         if error and started:
             interrupt(session, job, error)
         elif error:
             finish(session, job_id, error)
+        elif result is None or result.status == "canceled" or not completed:
+            end_early(session, job, result)
         elif result.status == "successful":
             finish(session, job_id)
-        elif result.status == "canceled" and job.cancelled_by is None:
-            interrupt(session, job, "The worker was stopped before this job finished.")
-        elif result.status == "canceled":
-            finish(session, job_id, status=JobStatus.CANCELLED)
         elif result.status == "timeout":
             finish(session, job_id, "Stopped, because it took too long.")
         elif not result.stats:
@@ -249,6 +356,39 @@ def run_once(settings: Settings) -> bool:
     persist(save)
     log.info("Job %s ended", job_id)
     return True
+
+
+def end_early(session: Session, job: Job, result: RunResult | None) -> None:
+    """End a run that was stopped, or a patch run with a batch that didn't succeed."""
+    if result and result.status not in ("successful", "canceled"):
+        if result.status == "timeout" or not result.stats:
+            # An update may still be going on over there.
+            interrupt(session, job, "A batch stopped halfway. See the output.")
+            return
+        waiting = select(JobHost.id).where(
+            JobHost.job_id == job.id, JobHost.status == HostStatus.PLANNED
+        )
+        error = "A server failed."
+        if session.scalar(waiting.limit(1)):
+            error += " The servers after it were not touched."
+        finish(session, job.id, error)
+    elif job.cancelled_by is None or stop.is_set():
+        interrupt(session, job, "The worker was stopped before this job finished.")
+    else:
+        finish(session, job.id, status=JobStatus.CANCELLED)
+
+
+def start_batch(session: Session, job_id: int, batch: list[str]) -> None:
+    ids = select(Node.id).where(Node.name.in_(batch))
+    session.execute(
+        update(JobHost)
+        .where(JobHost.job_id == job_id, JobHost.node_id.in_(ids))
+        .values(status=HostStatus.RUNNING)
+    )
+
+
+def finish_batch(session: Session, job_id: int, result: RunResult) -> None:
+    store_run(session, job_id, result.stats, result.messages)
 
 
 # --- Threads -------------------------------------------------------------------
@@ -303,7 +443,7 @@ def main() -> None:
     log.info("Worker started with %s data", "mock" if settings.mock_data else "live")
     threads = [
         threading.Thread(target=loop, args=(work, settings))
-        for work in (check_once, prepare_once, *[run_once] * settings.parallel_runs)
+        for work in (check_once, prepare_once, prepare_once, *[run_once] * settings.parallel_runs)
     ]
     for thread in threads:
         thread.start()

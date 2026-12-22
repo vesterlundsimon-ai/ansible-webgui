@@ -114,3 +114,10 @@ button.severity { padding: 0; border: 0; background: none; color: inherit; font-
 .severity-list p { display: flex; justify-content: space-between; gap: 16px; margin: 0; }
 .severity-list h3 { margin: 14px 0 4px; font-size: 14px; font-weight: 400; }
 .severity-list ul { margin: 0; padding-left: 18px; }
+
+/* Patching */
+hr { margin: 16px 0; border: 0; border-top: 1px solid var(--line); }
+fieldset .filters { margin: 0; }
+fieldset p:last-child { margin: 16px 0 0; }
+summary { cursor: pointer; }
+details ul { margin: 8px 0; padding-left: 18px; }

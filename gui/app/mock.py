@@ -9,6 +9,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from app import patching
 from app.config import Settings
 from app.models import JobKind
 from app.results import HostResult
@@ -17,6 +18,8 @@ from app.runner import RunResult
 MOCK_DELAY = 0.15
 OFFLINE = {"mock-app05"}
 FAILED = {"mock-db03": "Missing sudo password"}
+# Patching stops here, to show what that looks like.
+PATCH_FAILS = {"mock-app04": "Not running after patching: httpd.service"}
 UNKNOWN_UPDATES = {
     "mock-file02": "No dnf repositories are enabled. On RHEL, check that the server is registered."
 }
@@ -116,8 +119,13 @@ def mock_run(
     check_mode: bool,
     on_output: Callable[[str], None],
     cancelled: Callable[[], bool],
+    variables: dict[str, Any] | None = None,
 ) -> RunResult:
     """Pretend to run a playbook, with output that looks like Ansible's."""
+    if check_mode and playbook == patching.PLAYBOOK:
+        return _mock_preview(hosts, variables)
+    broken = PATCH_FAILS if playbook == patching.PLAYBOOK else {}
+    messages = {}
     stats: dict[str, dict[str, int]] = {host: {} for host in hosts}
     on_output(f"MOCK DATA: {playbook} is not really running.\n\nPLAY [Mock play] " + "*" * 40)
     for number in range(1, 4):
@@ -131,6 +139,12 @@ def mock_run(
             if host in OFFLINE:
                 on_output(f"fatal: [{host}]: UNREACHABLE! => Connection timed out")
                 stats[host] = {"dark": 1}
+                messages[host] = "Failed to connect to the host via ssh: Connection timed out"
+                continue
+            if number == 3 and host in broken:
+                on_output(f"fatal: [{host}]: FAILED! => {broken[host]}")
+                stats[host]["failures"] = 1
+                messages[host] = broken[host]
                 continue
             changed = number == 2
             on_output(f"{'changed' if changed else 'ok'}: [{host}]")
@@ -139,5 +153,33 @@ def mock_run(
     on_output("\nPLAY RECAP " + "*" * 40)
     for host, counts in stats.items():
         on_output(f"{host:20} : " + " ".join(f"{k}={v}" for k, v in counts.items()))
-    failed = any(counts.get("dark") for counts in stats.values())
-    return RunResult("failed" if failed else "successful", stats)
+    return RunResult("failed" if messages else "successful", stats, messages)
+
+
+def _mock_preview(hosts: list[str], variables: dict[str, Any]) -> RunResult:
+    result = RunResult("successful")
+    for host in hosts:
+        found = _result(JobKind.COLLECT, host)
+        if found.outcome != "ok":
+            result.messages[host] = found.message
+            continue
+        status = found.status
+        if status["updates"] is None:
+            result.messages[host] = status["updates_error"]
+            continue
+        security = {p for a in status["advisories"] for p in a["packages"]}
+        packages = [f"{u['name']}-{u['version']}.{u['arch']}" for u in status["updates"]]
+        if variables["patch_security_only"]:
+            packages = [p for p in packages if p in security]
+        elif host in RHEL_VERSIONS and packages:
+            packages.append("redhat-release-8.10-0.3.el8.x86_64")
+        result.plans[host] = {
+            "results": [f"Installed: {p}" for p in packages],
+            "reboot_reasons": status["reboot_reasons"],
+            "reboot_packages": ["kernel", "glibc", "openssl-libs"],
+            "os_version": status["os"]["version"],
+            "repo_warnings": status["repo_warnings"],
+            "not_enabled": ["mock-app.service"] if host == "mock-app06" else [],
+            "boot_id": "mock",
+        }
+    return result

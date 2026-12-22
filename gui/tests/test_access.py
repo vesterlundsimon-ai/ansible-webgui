@@ -13,6 +13,7 @@ PAGES = {
     "/": Role.VIEWER,
     "/account": Role.VIEWER,
     "/nodes/1/severity": Role.VIEWER,
+    "/patch": Role.OPERATOR,
     "/playbooks": Role.VIEWER,
     "/playbooks/ping.yml": Role.OPERATOR,
     "/jobs": Role.VIEWER,
@@ -33,6 +34,7 @@ def test_pages_need_login(browser, path):
 ACTIONS = {
     "/check": Role.OPERATOR,
     "/account": Role.VIEWER,
+    "/patch": Role.OPERATOR,
     "/playbooks/ping.yml": Role.OPERATOR,
     "/jobs/1/confirm": Role.OPERATOR,
     "/jobs/1/cancel": Role.OPERATOR,

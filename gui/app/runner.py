@@ -159,6 +159,9 @@ class RunResult:
 
     status: str
     stats: dict[str, dict[str, int]] = field(default_factory=dict)
+    # Why a server failed, and what patch.yml reported about it.
+    messages: dict[str, str] = field(default_factory=dict)
+    plans: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 def list_target_hosts(settings: Settings, playbook: str, limit: list[str]) -> list[str]:
@@ -198,17 +201,26 @@ def run_playbook(
     check_mode: bool,
     on_output: Callable[[str], None],
     cancelled: Callable[[], bool],
+    variables: dict[str, Any] | None = None,
 ) -> RunResult:
     """Run a playbook on exactly these hosts. settings.ansible_dir must be a snapshot."""
     if not hosts:
         raise RunFailed("No servers were chosen.")
-    stats: dict[str, dict[str, int]] = {}
+    result = RunResult("error")
 
     def on_event(event: dict[str, Any]) -> bool:
         if text := event.get("stdout"):
             on_output(clean_output(text, settings))
+        data = event.get("event_data", {})
+        res = data.get("res") or {}
         if event.get("event") == "playbook_on_stats":
-            stats.update(stats_by_host(event["event_data"]))
+            result.stats = stats_by_host(data)
+        elif plan := (res.get("ansible_facts") or {}).get("patch_plan"):
+            result.plans[data["host"]] = plan
+        elif not data.get("ignore_errors"):
+            found = result_from_event(event)
+            if found and found.outcome != "ok":
+                result.messages[found.host] = _tidy(found.message, settings)
         return False  # Don't write the event to disk.
 
     with tempfile.TemporaryDirectory(prefix="run-") as workdir:
@@ -219,13 +231,15 @@ def run_playbook(
             inventory=str(settings.inventory),
             limit=",".join(hosts),
             cmdline="--check" if check_mode else None,
+            extravars=variables or {},
             envvars=ansible_environment(settings),
             settings={"job_timeout": settings.run_timeout, "pexpect_timeout": 1},
             event_handler=on_event,
             cancel_callback=cancelled,
             quiet=True,
         )
-    return RunResult(run.status, stats)
+    result.status = run.status
+    return result
 
 
 def stats_by_host(data: dict[str, Any]) -> dict[str, dict[str, int]]:

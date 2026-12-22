@@ -3,7 +3,7 @@
 {% block title %}{{ n.name }}{% endblock %}
 {% block main %}
 <p><a href="/">All servers</a></p>
-<h1>{{ n.name }}</h1>
+<div class="title-row"><h1>{{ n.name }}</h1>{% if can_operate %}<a class="button" href="/patch?host={{ n.name|urlencode }}">Patch this server</a>{% endif %}</div>
 {% if n.check_error %}<p class="alert">The last check failed: {{ n.check_error }}{% if n.last_check_at %} The details below are from {{ n.last_check_at|time }}.{% endif %}</p>{% endif %}
 {% if n.updates_error %}<p class="alert">Updates could not be read: {{ n.updates_error }}</p>{% endif %}
 {% if n.repo_warnings %}<p class="alert">These repositories could not be reached, so updates may be missing: {{ n.repo_warnings|join(", ") }}</p>{% endif %}
@@ -62,7 +62,7 @@
   <thead><tr><th>Time</th><th>Job</th><th>Started by</th><th>Result</th></tr></thead>
   <tbody>
   {% for item, job in history %}
-  <tr><td>{{ item.at|time }}</td><td>{% if job.kind == "playbook" %}<a href="/jobs/{{ job.id }}">{{ job.playbook }}</a>{% if job.check_mode %} <span class="muted">(check mode)</span>{% endif %}{% else %}Status check{% endif %}</td><td>{{ job.requested_by or "Schedule" }}</td>
+  <tr><td>{{ item.at|time }}</td><td>{% if job.kind == "playbook" %}<a href="/jobs/{{ job.id }}">{{ "Patching" if job.options else job.playbook }}</a>{% if job.check_mode %} <span class="muted">(check mode)</span>{% endif %}{% else %}Status check{% endif %}</td><td>{{ job.requested_by or "Schedule" }}</td>
   <td>{{ m.host_result(item.status) }}{% if item.message %}<div class="muted small">{{ item.message }}</div>{% endif %}</td></tr>
   {% endfor %}
   </tbody>

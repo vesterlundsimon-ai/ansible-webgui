@@ -170,12 +170,28 @@ class Job(Base):
     digest: Mapped[str | None]
     # The playbook as it was, for the history.
     source: Mapped[str | None] = mapped_column(deferred=True)
+    # When the exact list of servers was ready to be confirmed.
+    ready_at: Mapped[datetime | None]
     confirmed_at: Mapped[datetime | None]
     cancelled_by: Mapped[str | None]
+    # Only for patching: {"updates": ..., "reboot": ..., "size": ..., "first": ...}
+    options: Mapped[dict[str, Any] | None]
 
     hosts: Mapped[list["JobHost"]] = relationship(
         back_populates="job", cascade="all, delete-orphan", passive_deletes=True
     )
+
+
+class HostStatus(StrEnum):
+    PLANNED = "planned"
+    EXCLUDED = "excluded"  # Left out by the preview. Never locked or touched.
+    RUNNING = "running"
+    OK = "ok"
+    CHANGED = "changed"
+    FAILED = "failed"
+    UNREACHABLE = "unreachable"
+    SKIPPED = "skipped"  # The run ended before it got to this server.
+    UNKNOWN = "unknown"  # The run was interrupted while it worked on this server.
 
 
 class JobHost(Base):
@@ -188,6 +204,9 @@ class JobHost(Base):
     message: Mapped[str] = mapped_column(default="")
     # Ansible's own counts: ok, changed, failures, ...
     stats: Mapped[dict[str, Any] | None]
+    # Only for patching: what the preview found, and when it is this server's turn.
+    plan: Mapped[dict[str, Any] | None]
+    batch: Mapped[int | None]
     at: Mapped[datetime] = mapped_column(default=now)
     node: Mapped[Node] = relationship()
     job: Mapped[Job] = relationship(back_populates="hosts")

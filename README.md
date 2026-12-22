@@ -1,12 +1,13 @@
 # Ansible web GUI
 
 A self-hosted web GUI that shows which Rocky Linux 9 and RHEL 8 servers need
-attention, and runs the playbooks in this repository on them. It runs as Docker
-containers on one Rocky Linux 9 server. Patching comes in phase 3.
+attention, patches them in batches, and runs the playbooks in this repository on
+them. It runs as Docker containers on one Rocky Linux 9 server.
 
 - [How it works](#how-it-works)
 - [Install](#install)
 - [Connect a server](#connect-a-server)
+- [Patch servers](#patch-servers)
 - [Run playbooks](#run-playbooks)
 - [Everyday tasks](#everyday-tasks)
 - [Back up and restore](#back-up-and-restore)
@@ -36,7 +37,7 @@ containers on one Rocky Linux 9 server. Patching comes in phase 3.
 | Role | Can do |
 | --- | --- |
 | viewer | See servers, playbooks, and who ran what with which result |
-| operator | Viewer rights, start a check, run playbooks and read their output |
+| operator | Viewer rights, start a check, patch servers, run playbooks and read their output |
 | admin | Operator rights, manage users, see the audit log, unlock servers |
 
 ## Install
@@ -219,6 +220,61 @@ rm /etc/sudoers.d/ansible-webgui
 userdel -r ansible
 ```
 
+## Patch servers
+
+> **Warning:** updates restart services, and a reboot takes a server offline for a
+> few minutes. Take a snapshot first. The GUI can't undo updates.
+
+1. Open **Patch**, tick servers or groups, and choose all updates or security
+   updates only, and whether servers may reboot.
+2. Read the preview. It lists the exact packages, reboots and warnings for each
+   server, and the servers that are left out, with the reason. Nothing is
+   installed yet.
+3. Tick the box and confirm within 15 minutes.
+
+Start with one test server. What happens on each server:
+
+1. Stop if a required service is already down, or if there is too little free disk
+   space. This includes `/boot` when a new kernel is coming.
+2. Install the updates with dnf.
+3. Reboot, only if a package such as the kernel, glibc or systemd was updated after
+   the last boot, and only if you allowed it.
+4. Check that all services that ran before run again. It waits up to 5 minutes.
+
+One server goes first, alone. The rest follow in batches of the size you choose. If
+a server fails, the others in its batch are finished and the rest are not touched.
+**Stop after this batch** does the same. An update is never stopped halfway.
+
+Good to know:
+
+- **"All updates" can move a server to a newer minor release**, for example from RHEL
+  8.8 to 8.10. The preview warns about it. To stay on a release, set it with
+  `subscription-manager release --set` on that server first.
+- "Security updates only" depends on the advisories in the repositories, which can
+  be incomplete.
+- If a repository changes after the preview, slightly newer packages can be
+  installed. The output shows what was done.
+- To keep a package back, use `excludepkgs` in `/etc/dnf/dnf.conf` on the server.
+- If a run is interrupted, only the servers it was working on stay locked. See
+  [Interrupted runs](#interrupted-runs).
+
+Settings are in `ansible/inventory/group_vars/all/main.yml`. You can change them for
+a group or a server in `group_vars/GROUP/main.yml` or `host_vars/SERVER.yml`, next to
+`hosts.yml`:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `patch_required_services` | none | Must run after patching, such as `httpd.service` |
+| `patch_ignored_services` | none | May be down after patching |
+| `patch_min_free_mb` | 1024 | Free space needed on `/`, `/usr` and `/var` |
+| `patch_min_free_boot_mb` | 200 | Free space needed on `/boot` for a new kernel |
+| `patch_reboot_timeout` | 900 | Seconds a server may take to come back |
+
+If a server has problems after patching, log in and look at `systemctl --failed`,
+`journalctl -b -p err` and `dnf history`. To go back, restore the snapshot. After a
+bad kernel, choose the previous one in the boot menu. `dnf history undo last` can
+work for small updates, but the old packages are often gone from the repositories.
+
 ## Run playbooks
 
 1. Open **Playbooks** and choose one.
@@ -290,8 +346,8 @@ the GUI.
 
 Inventory changes are picked up by the next check. No restart is needed.
 
-Update the GUI's own server by hand. Later versions won't patch it, because a
-reboot would stop their own job.
+Update the GUI's own server by hand. The GUI leaves it out of patching, because a
+reboot would stop its own job.
 
 ## Back up and restore
 

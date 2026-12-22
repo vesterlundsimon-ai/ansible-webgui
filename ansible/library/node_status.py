@@ -64,6 +64,20 @@ def read_boot_time(path="/proc/stat"):
     return None
 
 
+def read_boot_id(path="/proc/sys/kernel/random/boot_id"):
+    with open(path) as handle:
+        return handle.read().strip()
+
+
+def read_free_space(paths=("/", "/boot", "/usr", "/var")):
+    """Free megabytes on the file systems that updates need."""
+    result = {}
+    for path in paths:
+        stat = os.statvfs(path if os.path.exists(path) else "/")
+        result[path] = stat.f_bavail * stat.f_frsize // 1048576
+    return result
+
+
 def find_reboot_reasons(installed, boot_time):
     """Core packages installed after the last boot."""
     return sorted({
@@ -185,7 +199,11 @@ def main():
     if os.geteuid() != 0:
         module.fail_json(msg="node_status needs root. Run it with become: true.")
 
-    status = {"os": read_os_release(), "kernel": platform.release()}
+    status = {
+        "os": read_os_release(), "kernel": platform.release(),
+        "boot_id": read_boot_id(), "free_mb": read_free_space(),
+        "reboot_packages": list(REBOOT_PACKAGES),
+    }
     status.update(collect_packages(dnf, hawkey))
     module.exit_json(changed=False, status=status)
 

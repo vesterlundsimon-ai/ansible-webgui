@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.models import (
     HostLock,
+    HostStatus,
     Job,
     JobHost,
     JobKind,
@@ -94,7 +95,7 @@ def confirm(session: Session, job: Job) -> bool:
         .where(
             Job.id == job.id,
             Job.status == JobStatus.READY,
-            Job.created_at > now() - CONFIRM_WITHIN,
+            Job.ready_at > now() - CONFIRM_WITHIN,
         )
         .values(status=JobStatus.QUEUED, confirmed_at=now())
     )
@@ -112,18 +113,21 @@ def claim_run(session: Session) -> Job | None:
         .with_for_update()
     ).all()
     for job in waiting:
-        nodes = set(session.scalars(select(JobHost.node_id).where(JobHost.job_id == job.id)))
+        planned = (JobHost.job_id == job.id, JobHost.status == HostStatus.PLANNED)
+        nodes = set(session.scalars(select(JobHost.node_id).where(*planned)))
         if nodes and nodes.isdisjoint(blocked):
             session.add_all(HostLock(node_id=node_id, job_id=job.id) for node_id in nodes)
             job.status, job.started_at = JobStatus.RUNNING, now()
+            if job.options is None:  # Patching marks its servers batch by batch.
+                session.execute(update(JobHost).where(*planned).values(status=HostStatus.RUNNING))
             return job
         # Later runs may not overtake this one on the same servers.
         blocked |= nodes
     return None
 
 
-def release_hosts(session: Session, job_id: int) -> int:
-    return session.execute(delete(HostLock).where(HostLock.job_id == job_id)).rowcount
+def release_hosts(session: Session, job_id: int, *conditions) -> int:
+    return session.execute(delete(HostLock).where(HostLock.job_id == job_id, *conditions)).rowcount
 
 
 def cancel(session: Session, job: Job, username: str) -> bool:
@@ -161,6 +165,16 @@ def finish(
         .where(Job.id == job_id, Job.status == JobStatus.RUNNING)
         .values(status=status, finished_at=now(), error=error)
     )
+    unfinished = HostStatus.UNKNOWN if status == JobStatus.INTERRUPTED else HostStatus.SKIPPED
+    for old, new in (
+        (HostStatus.RUNNING, unfinished),
+        (HostStatus.PLANNED, HostStatus.SKIPPED),
+    ):
+        session.execute(
+            update(JobHost)
+            .where(JobHost.job_id == job_id, JobHost.status == old)
+            .values(status=new, at=now())
+        )
     if status != JobStatus.INTERRUPTED:
         release_hosts(session, job_id)
 
@@ -168,12 +182,17 @@ def finish(
 def interrupt(session: Session, job: Job, reason: str) -> None:
     """End a job that stopped halfway.
 
-    After a real run nobody knows which tasks finished, so its servers stay
-    locked until an admin has looked at them.
+    After a real run nobody knows which tasks finished, so the servers it was
+    working on stay locked until an admin has looked at them.
     """
     finish(session, job.id, reason, JobStatus.INTERRUPTED)
     if job.check_mode:
         release_hosts(session, job.id)
+    else:
+        done = select(JobHost.node_id).where(
+            JobHost.job_id == job.id, JobHost.status != HostStatus.UNKNOWN
+        )
+        release_hosts(session, job.id, HostLock.node_id.in_(done))
 
 
 def recover(session: Session) -> None:
@@ -191,7 +210,7 @@ def clean_up(session: Session, history_days: int) -> None:
     session.execute(delete(LoginFailure).where(LoginFailure.at < current - timedelta(days=1)))
     session.execute(
         update(Job)
-        .where(Job.status == JobStatus.READY, Job.created_at < current - CONFIRM_WITHIN)
+        .where(Job.status == JobStatus.READY, Job.ready_at < current - CONFIRM_WITHIN)
         .values(status=JobStatus.EXPIRED, finished_at=current)
     )
     # Online checks, and runs that never started, are not worth keeping.

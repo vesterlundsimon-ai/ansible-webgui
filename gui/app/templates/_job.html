@@ -1,8 +1,11 @@
 {% import '_macros.html' as m with context %}
 <div id="job"{% if active %} hx-get="/jobs/{{ job.id }}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
   <dl class="facts card">
-    <div><dt>Status</dt><dd role="status">{{ m.job_status(job) }}{% if job.status == "running" and job.cancelled_by %} <span class="muted">Stopping</span>{% endif %}</dd></div>
-    <div><dt>Mode</dt><dd>{{ m.mode(job) }}</dd></div>
+    <div><dt>Status</dt><dd role="status">{{ m.job_status(job) }}{% if job.status == "running" and job.cancelled_by %} <span class="muted">Stopping{% if job.options %} after this batch{% endif %}</span>{% endif %}</dd></div>
+    {% if job.options %}
+    <div><dt>Updates</dt><dd>{{ patch_labels[job.options.updates] }}</dd></div>
+    <div><dt>Reboot</dt><dd>{{ patch_labels[job.options.reboot] }}</dd></div>
+    {% else %}<div><dt>Mode</dt><dd>{{ m.mode(job) }}</dd></div>{% endif %}
     <div><dt>Requested by</dt><dd>{{ job.requested_by }}</dd></div>
     <div><dt>Started</dt><dd>{{ job.started_at|time }}</dd></div>
     <div><dt>Duration</dt><dd>{{ job|duration }}</dd></div>
@@ -10,11 +13,12 @@
     {% if job.digest %}<div><dt>Version of the files</dt><dd class="mono" title="{{ job.digest }}">{{ job.digest[:12] }}{% if can_operate %} <a href="/jobs/{{ job.id }}/playbook">Playbook</a>{% endif %}</dd></div>{% endif %}
   </dl>
 
+  {% if job.options and job.status in ("requested", "preparing") %}<p class="spaced">Reading the available updates from each server. This can take a few minutes, and nothing is installed.</p>{% endif %}
   {% if job.error %}<p class="alert spaced">{{ job.error }}</p>{% endif %}
-  {% if job.status == "cancelled" and job.started_at and not job.check_mode %}<p class="alert spaced">This run was stopped partway, so some changes may already have been made.</p>{% endif %}
+  {% if job.status == "cancelled" and job.started_at and not job.check_mode %}<p class="alert spaced">{% if job.options %}Patching was stopped between two batches. Servers marked “Not reached” were not touched.{% else %}This run was stopped partway, so some changes may already have been made.{% endif %}</p>{% endif %}
   {% if still_locked %}
   <div class="alert spaced">
-    <p>Nobody knows which tasks finished, so these servers stay locked. Look at them first. Then {% if is_admin %}unlock them:{% else %}ask an admin to unlock them.{% endif %}</p>
+    <p>Nobody knows which tasks finished, so the servers it was working on stay locked. Look at them first. Then {% if is_admin %}unlock them:{% else %}ask an admin to unlock them.{% endif %}</p>
     {% if is_admin %}<form method="post" action="/jobs/{{ job.id }}/release">{{ m.csrf(login) }}<button>I have checked these servers, unlock them</button></form>{% endif %}
   </div>
   {% endif %}
@@ -22,15 +26,31 @@
 
   {% if job.status == "ready" %}
   <section class="card spaced confirm">
-    <h2>{% if job.check_mode %}Check{% else %}Change{% endif %} {{ hosts|length }} server{{ "s" if hosts|length != 1 }}?</h2>
+    <h2>{% if job.options %}Patch{% elif job.check_mode %}Check{% else %}Change{% endif %} {{ hosts|length }} server{{ "s" if hosts|length != 1 }}?</h2>
     {% for warning in warnings %}<p class="alert">{{ warning }}</p>{% endfor %}
+    {% if job.options %}
+    <p>Services can restart while updates are installed. Servers marked “Reboot” are offline for a few minutes. Make a snapshot or backup first, because updates can't be undone from here.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Batch</th><th>Server</th><th>What happens</th><th>Reboot</th></tr></thead>
+      <tbody>
+      {% for item in hosts %}{% set p = item.plan %}
+      <tr><td>{{ item.batch + 1 }}</td><td>{{ item.node.name }}</td>
+        <td>{% if p.installs %}<details><summary>Install {{ p.installs|length }} package{{ "s" if p.installs|length != 1 }}</summary><ul class="mono">{% for package in p.installs %}<li>{{ package }}</li>{% endfor %}</ul></details>{% else %}Nothing to install{% endif %}
+          {% if p.removes %}<div class="note">Removes {{ p.removes|join(", ") }}</div>{% endif %}
+          {% for warning in p.warnings %}<div class="note">{{ warning }}</div>{% endfor %}</td>
+        <td>{% if p.reboot %}<strong>Reboot</strong><div class="muted small">{{ p.reboot_reasons|join(", ") }}</div>{% elif p.reboot_reasons %}Needed later{% else %}Not needed{% endif %}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+    {% else %}
     <ul class="choices mono">{% for item in hosts %}<li>{{ item.node.name }}{% if item.node.online is false %} <span class="muted">(offline)</span>{% endif %}</li>{% endfor %}</ul>
+    {% endif %}
     {% if can_operate and mine %}
     <form method="post" action="/jobs/{{ job.id }}/confirm">
       {{ m.csrf(login) }}
-      <input type="hidden" name="hosts" value="{% for item in hosts %}{{ item.node.name }}{% if not loop.last %},{% endif %}{% endfor %}">
-      {% if not job.check_mode %}<label class="check"><input type="checkbox" name="checked" value="true" required> I have checked this list. Make real changes on {{ "these servers" if hosts|length != 1 else "this server" }}.</label>{% endif %}
-      <button{% if not job.check_mode %} class="danger"{% endif %}>{% if job.check_mode %}Start check{% else %}Run on {{ hosts|length }} server{{ "s" if hosts|length != 1 }}{% endif %}</button>
+      <input type="hidden" name="hosts" value="{{ to_confirm }}">
+      {% if not job.check_mode %}<label class="check"><input type="checkbox" name="checked" value="true" required> I have checked this list. {{ "Patch" if job.options else "Make real changes on" }} {{ "these servers" if hosts|length != 1 else "this server" }}.</label>{% endif %}
+      <button{% if not job.check_mode %} class="danger"{% endif %}>{% if job.check_mode %}Start check{% else %}{{ "Patch" if job.options else "Run on" }} {{ hosts|length }} server{{ "s" if hosts|length != 1 }}{% endif %}</button>
     </form>
     <p class="muted small">Start within 15 minutes, or the list has to be made again.</p>
     {% else %}<p>Only {{ job.requested_by }} can confirm this run.</p>{% endif %}
@@ -38,20 +58,28 @@
   {% endif %}
 
   {% if can_operate and (active or job.status == "ready") and not job.cancelled_by %}
-  <form class="spaced" method="post" action="/jobs/{{ job.id }}/cancel">{{ m.csrf(login) }}<button class="secondary">{{ "Stop this run" if job.status == "running" else "Cancel" }}</button></form>
+  <form class="spaced" method="post" action="/jobs/{{ job.id }}/cancel">{{ m.csrf(login) }}<button class="secondary">{% if job.status != "running" %}Cancel{% elif job.options %}Stop after this batch{% else %}Stop this run{% endif %}</button></form>
   {% endif %}
 
   {% if hosts and job.status != "ready" %}
   <h2>Servers ({{ hosts|length }})</h2>
   <div class="table-wrap"><table>
-    <thead><tr><th>Server</th><th>Result</th><th class="num">OK</th><th class="num">Changed</th><th class="num">Failed</th><th class="num">Skipped</th></tr></thead>
+    <thead><tr>{% if job.options %}<th>Batch</th>{% endif %}<th>Server</th><th>Result</th><th class="num">OK</th><th class="num">Changed</th><th class="num">Failed</th><th class="num">Skipped</th></tr></thead>
     <tbody>
     {% for item in hosts %}{% set s = item.stats or {} %}
-    <tr><td><a href="/nodes/{{ item.node_id }}">{{ item.node.name }}</a></td>
-      <td>{% if item.status == "planned" and job.status == "running" %}Running{% elif item.status == "planned" and not active %}Not run{% else %}{{ m.host_result(item.status) }}{% endif %}</td>
+    <tr>{% if job.options %}<td>{{ item.batch + 1 }}</td>{% endif %}<td><a href="/nodes/{{ item.node_id }}">{{ item.node.name }}</a></td>
+      <td>{% if item.status == "planned" and not active %}Not run{% else %}{{ m.host_result(item.status) }}{% endif %}{% if item.message %}<div class="muted small">{{ item.message }}</div>{% endif %}</td>
       <td class="num">{{ s.ok or 0 }}</td><td class="num">{{ s.changed or 0 }}</td><td class="num">{{ (s.failures or 0) + (s.dark or 0) }}</td><td class="num">{{ s.skipped or 0 }}</td></tr>
     {% endfor %}
     </tbody>
+  </table></div>
+  {% endif %}
+
+  {% if left_out %}
+  <h2>Left out ({{ left_out|length }})</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Server</th><th>Reason</th></tr></thead>
+    <tbody>{% for item in left_out %}<tr><td><a href="/nodes/{{ item.node_id }}">{{ item.node.name }}</a></td><td>{{ item.message }}</td></tr>{% endfor %}</tbody>
   </table></div>
   {% endif %}
 </div>

@@ -1,0 +1,137 @@
+---
+# webgui: hidden
+# Installs updates, reboots only when needed, and checks that services came back.
+# The GUI runs it one batch at a time. With --check it only reports what it would do.
+#
+# By hand, one server at a time, stopping at the first failure:
+#   ansible-playbook playbooks/patch.yml -l SERVER --check
+#   ansible-playbook playbooks/patch.yml -l SERVER
+- name: Patch servers
+  hosts: all
+  gather_facts: false
+  become: true
+  serial: "{{ patch_batch | default(1) }}"
+  vars:
+    # The GUI sets these three. See also inventory/group_vars/all/main.yml.
+    patch_security_only: false
+    patch_reboot: true
+    # Services that start again by themselves only when somebody needs them.
+    on_demand_services: '^(user|user-runtime-dir|getty|dbus-.*|systemd-.*)@'
+    kernel_update: "{{ transaction.results | select('match', 'Installed: kernel(-rt)?-core-') | length > 0 }}"
+    too_full: >-
+      {{ [before.status.free_mb['/boot'] < patch_min_free_boot_mb and kernel_update,
+          before.status.free_mb['/'] < patch_min_free_mb,
+          before.status.free_mb['/usr'] < patch_min_free_mb,
+          before.status.free_mb['/var'] < patch_min_free_mb] is any }}
+    # Everything that runs now, except what systemd starts on demand ("static").
+    running_now: >-
+      {{ services_before | dict2items
+         | selectattr('value.state', 'equalto', 'running')
+         | selectattr('value.status', 'in', ['enabled', 'enabled-runtime', 'disabled', 'generated', 'active'])
+         | map(attribute='key') | reject('match', on_demand_services) | list }}
+    must_run: "{{ (running_now + patch_required_services) | unique | difference(patch_ignored_services) | sort }}"
+    not_running: >-
+      {{ must_run | difference(ansible_facts.services | dict2items
+         | selectattr('value.state', 'equalto', 'running') | map(attribute='key') | list) }}
+  tasks:
+    - name: Read the server's status
+      node_status:
+      register: before
+
+    - name: Read which services are running
+      ansible.builtin.service_facts:
+
+    - name: Remember them
+      ansible.builtin.set_fact:
+        services_before: "{{ ansible_facts.services }}"
+
+    # Always a dry run. The real installation comes further down.
+    - name: Work out what would be installed
+      ansible.builtin.dnf:
+        name: "*"
+        state: latest
+        security: "{{ patch_security_only }}"
+        update_cache: true
+      check_mode: true
+      changed_when: false
+      register: transaction
+
+    - name: Report the plan
+      ansible.builtin.set_fact:
+        patch_plan:
+          results: "{{ transaction.results }}"
+          reboot_reasons: "{{ before.status.reboot_reasons }}"
+          reboot_packages: "{{ before.status.reboot_packages }}"
+          os_version: "{{ before.status.os.version }}"
+          repo_warnings: "{{ before.status.repo_warnings }}"
+          boot_id: "{{ before.status.boot_id }}"
+          not_enabled: "{{ must_run | select('in', services_before) | select('in', disabled) | list }}"
+      vars:
+        disabled: >-
+          {{ services_before | dict2items | selectattr('value.status', 'equalto', 'disabled')
+             | map(attribute='key') | list }}
+
+    - name: Stop if a required service is already down
+      ansible.builtin.assert:
+        that: not_running | length == 0
+        fail_msg: "Already down before patching: {{ not_running | join(', ') }}. Nothing was changed."
+        quiet: true
+
+    - name: Stop if there is too little disk space
+      ansible.builtin.assert:
+        that: not too_full
+        fail_msg: >-
+          Too little free disk space. Free now: {{ before.status.free_mb | dictsort
+          | map('join', ' ') | join(' MB, ') }} MB. Needed: {{ patch_min_free_mb }} MB,
+          and {{ patch_min_free_boot_mb }} MB on /boot for a new kernel. Nothing was changed.
+        quiet: true
+      when: transaction.results | length > 0
+
+    # async lets dnf finish on the server even if the connection breaks.
+    - name: Install the updates
+      ansible.builtin.dnf:
+        name: "*"
+        state: latest
+        security: "{{ patch_security_only }}"
+      async: "{{ 0 if ansible_check_mode else 5400 }}"
+      poll: 10
+      when: not ansible_check_mode and transaction.results | length > 0
+
+    - name: Check whether a reboot is needed
+      node_status:
+      register: after
+      when: not ansible_check_mode
+
+    - name: Reboot
+      ansible.builtin.reboot:
+        msg: Rebooting after updates
+        reboot_timeout: "{{ patch_reboot_timeout }}"
+      when:
+        - not ansible_check_mode
+        - patch_reboot
+        - after.status.reboot_reasons is truthy
+
+    # A service that keeps crashing can look fine at first.
+    - name: Give services time to settle
+      ansible.builtin.pause:
+        seconds: 20
+      when: not ansible_check_mode
+
+    - name: Wait until the same services are running again
+      ansible.builtin.service_facts:
+      register: check
+      until: not_running | length == 0
+      retries: 20
+      delay: 15
+      ignore_errors: true
+      when: not ansible_check_mode
+
+    # A failed task doesn't save its facts, so read them once more.
+    - name: Read the services again
+      ansible.builtin.service_facts:
+      when: not ansible_check_mode
+
+    - name: Report services that did not come back
+      ansible.builtin.fail:
+        msg: "Not running after patching: {{ not_running | join(', ') }}"
+      when: not_running | length > 0

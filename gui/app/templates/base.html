@@ -17,7 +17,7 @@
 <header class="top">
   <nav aria-label="Main">
     <a class="brand" href="/">Ansible</a>
-    <a href="/">Servers</a><a href="/playbooks">Playbooks</a><a href="/jobs">History</a>
+    <a href="/">Servers</a>{% if can_operate %}<a href="/patch">Patch</a>{% endif %}<a href="/playbooks">Playbooks</a><a href="/jobs">History</a>
     {% if is_admin %}<a href="/admin/users">Users</a><a href="/admin/audit">Audit log</a>{% endif %}
   </nav>
   <div class="who">

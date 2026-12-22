@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from app.models import SEVERITY_RANK, JobHost, JobKind, Node, now
+from app.models import SEVERITY_RANK, HostStatus, JobHost, JobKind, Node, now
 
 
 @dataclass
@@ -100,17 +100,24 @@ def _parse_time(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
 
 
-def store_run(session: Session, job_id: int, stats: dict[str, dict[str, int]]) -> None:
-    """Save Ansible's recap for every server of a playbook run."""
-    for item in session.scalars(select(JobHost).where(JobHost.job_id == job_id)):
+def store_run(
+    session: Session,
+    job_id: int,
+    stats: dict[str, dict[str, int]],
+    messages: dict[str, str] | None = None,
+) -> None:
+    """Save Ansible's recap for the servers that it has just worked on."""
+    for item in session.scalars(
+        select(JobHost).where(JobHost.job_id == job_id, JobHost.status == HostStatus.RUNNING)
+    ):
         counts = stats.get(item.node.name)
-        item.at = now()
-        item.stats = counts
         if not counts:
-            item.status = "skipped"
-        elif counts.get("dark"):
-            item.status = "unreachable"
+            continue  # finish() or interrupt() decides what this means.
+        item.at, item.stats = now(), counts
+        item.message = (messages or {}).get(item.node.name, "")
+        if counts.get("dark"):
+            item.status = HostStatus.UNREACHABLE
         elif counts.get("failures"):
-            item.status = "failed"
+            item.status = HostStatus.FAILED
         else:
-            item.status = "changed" if counts.get("changed") else "ok"
+            item.status = HostStatus.CHANGED if counts.get("changed") else HostStatus.OK

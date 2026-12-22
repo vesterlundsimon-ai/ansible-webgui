@@ -2,7 +2,7 @@
 {% block title %}Job {{ job.id }}{% endblock %}
 {% block main %}
 <p><a href="/jobs">History</a></p>
-<h1>{{ job.playbook }}</h1>
+<h1>{{ "Patch servers" if job.options else job.playbook }}</h1>
 {% include "_job.html" %}
 {% if can_operate %}
 <h2 id="output-title">Output</h2>
