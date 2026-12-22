@@ -1,0 +1,8 @@
+<div class="stack start">
+  <label class="check"><input type="radio" name="when" value="now"{% if not planned.start %} checked{% endif %}> Start now</label>
+  <label class="check"><input type="radio" name="when" value="later"{% if planned.start %} checked{% endif %}> Start later</label>
+  <div class="filters later">
+    <label>Start ({{ zone }}) <input type="datetime-local" name="start" value="{{ planned.start or "" }}"></label>
+    <label>Start no new batch after <select name="window">{% for hours in windows %}<option value="{{ hours }}"{% if hours == (planned.window or 4) %} selected{% endif %}>{{ hours }} hour{{ "s" if hours > 1 }}</option>{% endfor %}</select></label>
+  </div>
+</div>

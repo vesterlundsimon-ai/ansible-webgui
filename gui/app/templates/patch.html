@@ -3,10 +3,15 @@
 {% block main %}
 <h1>Patch servers</h1>
 {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
-<p>First you get a preview of what would be installed on each server. Nothing changes until you confirm it. You can start right away or choose a time. For patching that repeats, see <a href="/schedules">Schedules</a>.</p>
+<p>First you get a preview of what would be installed on each server. Nothing changes until you confirm it. For patching that repeats, see <a href="/schedules">Schedules</a>.</p>
 <form method="post" action="/patch">
   {{ m.csrf(login) }}
   {% include '_patch_options.html' %}
+  <fieldset class="card"><legend>When</legend>
+    {% set planned = {} %}
+    {% include '_start.html' %}
+    <p class="muted">You confirm this together with the preview. Until then, nothing starts and nothing is planned.</p>
+  </fieldset>
   <button>Show the preview</button>
 </form>
 {% endblock %}

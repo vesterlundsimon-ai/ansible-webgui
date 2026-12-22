@@ -282,8 +282,9 @@ Set `TIMEZONE` in `.env` first, for example `TIMEZONE=Europe/Berlin`, and restar
 GUI. All times follow it, also when the clocks change. The pages show which time zone
 is used.
 
-**Once:** make a preview under **Patch**, choose **Start later**, and set a time within
-7 days. You confirm the exact servers as usual. If anything in `ansible/` changes
+**Once:** under **Patch**, choose **Start later** and set a time within 7 days. The time is
+filled in below the preview, where you can still change it. Nothing is planned until you
+confirm the exact servers there. If anything in `ansible/` changes
 before the start, nothing is run and the job is marked as failed.
 
 **Repeating:** an admin makes a schedule under **Schedules** and approves its exact

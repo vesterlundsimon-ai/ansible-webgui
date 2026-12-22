@@ -100,6 +100,28 @@ def test_a_planned_run_waits_for_its_time(servers, settings, log_in_as):  # noqa
     assert worker.run_once(settings) and job(1).status == "succeeded"
 
 
+def test_a_time_chosen_before_the_preview_only_fills_in_the_confirmation(
+    servers,  # noqa: F811
+    settings,
+    log_in_as,
+):
+    anna = log_in_as(Role.OPERATOR, "anna")
+    assert 'name="start" value=""' in anna.get("/patch").text
+    zone = get_settings().timezone
+    start = (now() + timedelta(hours=2)).astimezone(zone).strftime("%Y-%m-%dT%H:%M")
+    later = {"host": ["mock-web01"], "when": "later", "window": "6"}
+    page = ask(anna, settings, start=start, **later)
+    html = anna.get(page).text
+    assert f'name="start" value="{start}"' in html and 'value="later" checked' in html
+    assert '<option value="6" selected>' in html
+    # Without a confirmation, it is neither planned nor run.
+    assert job().status == "ready" and job().start_at is None
+    assert not worker.run_once(settings) and "Nothing is planned" in anna.get("/schedules").text
+    # The confirmation decides, so it can still be changed there.
+    anna.submit(f"{page}/confirm", hosts="mock-web01", checked="true", when="now", start=start)
+    assert job().start_at is None and worker.run_once(settings)
+
+
 def test_a_planned_run_can_be_cancelled(servers, settings, log_in_as):  # noqa: F811
     anna = log_in_as(Role.OPERATOR, "anna")
     page, _ = plan_once(anna, settings)
@@ -112,6 +134,8 @@ def test_bad_times_are_refused(servers, settings, log_in_as):  # noqa: F811
     anna = log_in_as(Role.OPERATOR, "anna")
     for bad in ({"start": ""}, {"start": "2020-01-01T02:00"}, {"window": "99"}):
         assert plan_once(anna, settings, **bad)[1].status_code == 400
+        form = {**FORM, "when": "later", "start": "2020-01-01T02:00", "window": "2", **bad}
+        assert anna.submit("/patch", **form).status_code == 400
     assert not worker.run_once(settings)
 
 

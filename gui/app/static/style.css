@@ -125,9 +125,9 @@ fieldset .filters { margin: 0; }
 fieldset p:last-child { margin: 16px 0 0; }
 summary { cursor: pointer; }
 details ul { margin: 8px 0; padding-left: 18px; }
-.confirm .stack { width: 100%; gap: 8px; }
-.confirm:not(:has([value=later]:checked)) .later { display: none; }
-.confirm .later { margin: 8px 0 0; }
+.start { width: 100%; gap: 8px; }
+.start:not(:has([value=later]:checked)) .later { display: none; }
+.start .later { margin: 8px 0 0; }
 
 /* The board */
 .board { display: flex; align-items: flex-start; gap: 24px; }

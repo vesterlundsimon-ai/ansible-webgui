@@ -475,7 +475,18 @@ def patch_form(
         updates=patching.UPDATES,
         reboot=patching.REBOOT,
         sizes=patching.BATCH_SIZES,
+        windows=schedules.WINDOWS,
     )
+
+
+def read_start(start: str, window: int) -> datetime:
+    """Check the fields behind "Start later"."""
+    if window not in schedules.WINDOWS:
+        raise HTTPException(400, "Choose how long new batches may start.")
+    try:
+        return schedules.parse_start(start, get_settings().timezone)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
 
 
 @app.get("/patch")
@@ -496,6 +507,9 @@ def prepare_patch(
     first: Annotated[str, Form()] = "",
     group: Annotated[list[str] | None, Form()] = None,
     host: Annotated[list[str] | None, Form()] = None,
+    when: Annotated[str, Form()] = "now",
+    start: Annotated[str, Form()] = "",
+    window: Annotated[int, Form()] = 0,
 ) -> Response:
     """Ask the worker for a preview. Nothing is installed yet."""
     groups, hosts = group or [], host or []
@@ -514,13 +528,18 @@ def prepare_patch(
         if not set(groups).intersection(node.groups):
             error = f"{first} should go first, but it isn't one of the chosen servers."
             return patch_form(request, session, login, error=error)
+    options = {"updates": updates, "reboot": reboot, "size": size, "first": first or None}
+    if when == "later":
+        read_start(start, window)
+        # Only fills in the confirmation. What is sent from there decides when it starts.
+        options |= {"start": start, "window": window}
     job = Job(
         kind=JobKind.PLAYBOOK,
         status=JobStatus.REQUESTED,
         requested_by=login.user.username,
         playbook=patching.PLAYBOOK,
         selection={"groups": groups, "hosts": hosts},
-        options={"updates": updates, "reboot": reboot, "size": size, "first": first or None},
+        options=options,
     )
     session.add(job)
     session.commit()
@@ -859,12 +878,7 @@ def confirm_run(
         raise HTTPException(400, "Tick the box to confirm that you have checked the servers.")
     start_at = end_at = None
     if job.options and when == "later":
-        if window not in schedules.WINDOWS:
-            raise HTTPException(400, "Choose how long new batches may start.")
-        try:
-            start_at = schedules.parse_start(start, get_settings().timezone)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from None
+        start_at = read_start(start, window)
         end_at = start_at + timedelta(hours=window)
     if not jobs.confirm(session, job, start_at, end_at):
         raise HTTPException(409, "This run can't be started any more. Start again.")
