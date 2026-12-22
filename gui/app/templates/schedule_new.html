@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}New schedule{% endblock %}
+{% block main %}
+<p><a href="/schedules">All schedules</a></p>
+<h1>New patch schedule</h1>
+{% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+<p>On the next page you see the exact servers and dates. Nothing is scheduled until you approve them there.</p>
+<form method="post" action="/schedules/new">
+  {{ m.csrf(login) }}
+  <fieldset class="card"><legend>When</legend>
+    <div class="filters">
+      <label>Name <input name="name" maxlength="80" required placeholder="Test servers"></label>
+      <label>First date <input type="date" name="first_date" min="{{ today }}" required></label>
+      <label>Start ({{ zone }}) <input type="time" name="start_time" value="02:00" required></label>
+      <label>Repeat every <select name="every_weeks">{% for n in every %}<option value="{{ n }}"{% if n == 4 %} selected{% endif %}>{{ m.weeks(n) }}</option>{% endfor %}</select></label>
+      <label>Start no new batch after <select name="window">{% for hours in windows %}<option value="{{ hours }}"{% if hours == 4 %} selected{% endif %}>{{ hours }} hour{{ "s" if hours > 1 }}</option>{% endfor %}</select></label>
+    </div>
+  </fieldset>
+  {% include '_patch_options.html' %}
+  <fieldset class="card"><legend>Newer releases</legend>
+    <label class="check"><input type="checkbox" name="hold_release" value="true" checked> Leave out a server if the updates would move it to a newer minor release, such as 9.5 to 9.6</label>
+  </fieldset>
+  <button>Continue to the list of servers</button>
+</form>
+{% endblock %}

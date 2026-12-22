@@ -8,6 +8,7 @@ them. It runs as Docker containers on one Rocky Linux 9 server.
 - [Install](#install)
 - [Connect a server](#connect-a-server)
 - [Patch servers](#patch-servers)
+- [Schedule patching](#schedule-patching)
 - [Run playbooks](#run-playbooks)
 - [Everyday tasks](#everyday-tasks)
 - [Back up and restore](#back-up-and-restore)
@@ -38,7 +39,7 @@ them. It runs as Docker containers on one Rocky Linux 9 server.
 | --- | --- |
 | viewer | See servers, playbooks, and who ran what with which result |
 | operator | Viewer rights, start a check, patch servers, run playbooks and read their output |
-| admin | Operator rights, manage users, see the audit log, unlock servers |
+| admin | Operator rights, approve patch schedules, manage users, see the audit log, unlock servers |
 
 ## Install
 
@@ -274,6 +275,32 @@ If a server has problems after patching, log in and look at `systemctl --failed`
 `journalctl -b -p err` and `dnf history`. To go back, restore the snapshot. After a
 bad kernel, choose the previous one in the boot menu. `dnf history undo last` can
 work for small updates, but the old packages are often gone from the repositories.
+
+## Schedule patching
+
+Set `TIMEZONE` in `.env` first, for example `TIMEZONE=Europe/Berlin`, and restart the
+GUI. All times follow it, also when the clocks change. The pages show which time zone
+is used.
+
+**Once:** make a preview under **Patch**, choose **Start later**, and set a time within
+7 days. You confirm the exact servers as usual. If anything in `ansible/` changes
+before the start, nothing is run and the job is marked as failed.
+
+**Repeating:** an admin makes a schedule under **Schedules** and approves its exact
+servers and dates. After that it runs without anyone confirming. Use it for test
+servers first.
+
+- Every run makes a new preview and installs what is available then.
+- By default, a server that would move to a newer minor release is left out.
+- After a failed or interrupted run the schedule pauses. An admin has to resume it.
+- It also pauses when the admin who approved it is disabled or loses that role.
+- A schedule can't be edited. Make a new one and delete the old one.
+
+Both kinds have the same safety checks as patching by hand, and a window: after the
+number of hours you choose, no new batch starts. A batch that is already running is
+finished. If the GUI was down during the whole window, that run is skipped.
+
+Nobody gets a message when a run fails, so look at **History** the next morning.
 
 ## Run playbooks
 

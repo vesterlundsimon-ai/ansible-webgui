@@ -36,10 +36,11 @@ def make_plan(report: dict[str, Any], options: dict[str, Any], os_version: str) 
     names = {_split(package)[0] for package in installs}
 
     reasons = set(report["reboot_reasons"] or []) | names.intersection(report["reboot_packages"])
-    warnings = []
+    warnings, release = [], None
     for package in installs:
         name, version = _split(package)
         if name in RELEASE_PACKAGES and version != os_version:
+            release = version
             warnings.append(f"Moves the server from version {os_version} to {version}.")
     if report["repo_warnings"]:
         repos = ", ".join(report["repo_warnings"])
@@ -54,11 +55,14 @@ def make_plan(report: dict[str, Any], options: dict[str, Any], os_version: str) 
         "removes": sorted(p for p in removes if _split(p)[0] not in names),
         "reboot": reboot,
         "reboot_reasons": sorted(reasons),
+        "release": release,
         "warnings": warnings,
     }
 
 
-def reason_to_leave_out(plan: dict[str, Any]) -> str | None:
+def reason_to_leave_out(plan: dict[str, Any], options: dict[str, Any]) -> str | None:
+    if options.get("hold_release") and plan["release"]:
+        return f"It would move to version {plan['release']}. Patch it by hand to allow that."
     if plan["installs"] or plan["removes"] or plan["reboot"]:
         return None
     if plan["reboot_reasons"]:

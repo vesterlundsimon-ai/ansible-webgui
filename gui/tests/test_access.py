@@ -1,4 +1,5 @@
 import re
+from datetime import date
 
 import pytest
 from conftest import PASSWORD, Browser
@@ -7,13 +8,16 @@ from sqlalchemy import select, text
 from app import security
 from app.cli import set_admin
 from app.db import transaction
-from app.models import AuditEvent, Job, LoginSession, Node, Playbook, Role, User, now
+from app.models import AuditEvent, Job, LoginSession, Node, Playbook, Role, Schedule, User, now
 
 PAGES = {
     "/": Role.VIEWER,
     "/account": Role.VIEWER,
     "/nodes/1/severity": Role.VIEWER,
     "/patch": Role.OPERATOR,
+    "/schedules": Role.VIEWER,
+    "/schedules/new": Role.ADMIN,
+    "/schedules/1": Role.VIEWER,
     "/playbooks": Role.VIEWER,
     "/playbooks/ping.yml": Role.OPERATOR,
     "/jobs": Role.VIEWER,
@@ -31,10 +35,15 @@ def test_pages_need_login(browser, path):
     assert (response.status_code, response.headers["location"]) == (303, "/login")
 
 
+OPTIONS = {"updates": "all", "reboot": "needed", "size": 3, "first": None}
 ACTIONS = {
     "/check": Role.OPERATOR,
     "/account": Role.VIEWER,
     "/patch": Role.OPERATOR,
+    "/schedules/new": Role.ADMIN,
+    "/schedules/1/approve": Role.ADMIN,
+    "/schedules/1/pause": Role.OPERATOR,
+    "/schedules/1/delete": Role.ADMIN,
     "/playbooks/ping.yml": Role.OPERATOR,
     "/jobs/1/confirm": Role.OPERATOR,
     "/jobs/1/cancel": Role.OPERATOR,
@@ -49,6 +58,10 @@ def one_job():
     with transaction() as session:
         session.add(Node(name="web01"))
         session.add(Playbook(name="ping.yml", title="Ping", description="", hosts="all"))
+        session.add(
+            Schedule(name="x", hosts=["web01"], options=OPTIONS, first_date=date(2026, 1, 6),
+                     start_time="02:00", every_weeks=2, window=4)
+        )  # fmt: skip
         session.add(Job(kind="playbook", status="ready", playbook="ping.yml", source="x"))
 
 

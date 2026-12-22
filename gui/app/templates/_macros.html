@@ -3,5 +3,6 @@
 {% macro online(node) %}{% if node.online is none %}<span class="state unknown">Not checked</span>{% elif node.online %}<span class="state on">Online</span>{% else %}<span class="state off">Offline</span>{% endif %}{% endmacro %}
 {% macro when(value) %}{% if value %}<time datetime="{{ value.isoformat() }}" title="{{ value|time }}">{{ value|age }}</time>{% else %}Never{% endif %}{% endmacro %}
 {% macro host_result(status) %}{{ {"planned": "Waiting", "ok": "Succeeded", "changed": "Succeeded, with changes", "failed": "Failed", "unreachable": "Offline", "skipped": "Not reached", "running": "Running", "unknown": "Unknown, it was interrupted", "excluded": "Left out"}[status] }}{% endmacro %}
-{% macro job_status(job) %}<span class="state job-{{ job.status }}">{{ status_labels[job.status] }}</span>{% endmacro %}
+{% macro job_status(job) %}<span class="state job-{{ job.status }}">{% if job.status == "queued" and job.start_at and not job.started_at %}Planned for {{ job.start_at|time }}{% else %}{{ status_labels[job.status] }}{% endif %}</span>{% endmacro %}
+{% macro weeks(n) %}{{ "week" if n == 1 else n ~ " weeks" }}{% endmacro %}
 {% macro mode(job) %}{% if job.options %}Patching{% elif job.check_mode %}Check mode{% else %}<strong>Real run</strong>{% endif %}{% endmacro %}

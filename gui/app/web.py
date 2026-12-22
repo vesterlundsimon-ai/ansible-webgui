@@ -3,7 +3,7 @@
 import re
 import secrets
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from itertools import groupby
 from operator import itemgetter
 from pathlib import Path
@@ -19,7 +19,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, joinedload, undefer
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app import dashboard, jobs, patching, security
+from app import dashboard, jobs, patching, schedules, security
 from app.config import get_settings
 from app.db import get_session
 from app.jobs import enqueue
@@ -37,6 +37,7 @@ from app.models import (
     Node,
     Playbook,
     Role,
+    Schedule,
     User,
     now,
 )
@@ -111,6 +112,7 @@ def render(
         "can_operate": bool(login) and ROLE_RANK[login.user.role] >= ROLE_RANK[Role.OPERATOR],
         "is_admin": bool(login) and login.user.role == Role.ADMIN,
         "mock_data": get_settings().mock_data,
+        "zone": get_settings().timezone.key,
         **values,
     }
     return templates.TemplateResponse(request, name, context, status_code=status)
@@ -508,6 +510,190 @@ def prepare_patch(
     return RedirectResponse(f"/jobs/{job.id}", 303)
 
 
+# --- Patch schedules -----------------------------------------------------------
+
+
+@app.get("/schedules")
+def list_schedules(request: Request, session: Database, login: Viewer) -> HTMLResponse:
+    planned = session.scalars(
+        select(Job)
+        .where(Job.status == JobStatus.QUEUED, Job.start_at > now())
+        .order_by(Job.start_at)
+    ).all()
+    found = session.scalars(select(Schedule).order_by(Schedule.next_at, Schedule.name)).all()
+    return render(request, "schedules.html", login, planned=planned, schedules=found)
+
+
+def schedule_form(
+    request: Request, session: Session, login: LoginSession, error: str = ""
+) -> HTMLResponse:
+    nodes, groups = choices(session)
+    return render(
+        request,
+        "schedule_new.html",
+        login,
+        status=400 if error else 200,
+        nodes=nodes,
+        groups=groups,
+        error=error,
+        updates=patching.UPDATES,
+        reboot=patching.REBOOT,
+        sizes=patching.BATCH_SIZES,
+        windows=schedules.WINDOWS,
+        every=schedules.EVERY_WEEKS,
+        today=now().astimezone(get_settings().timezone).date(),
+    )
+
+
+@app.get("/schedules/new")
+def new_schedule(request: Request, session: Database, login: Admin) -> HTMLResponse:
+    return schedule_form(request, session, login)
+
+
+@app.post("/schedules/new")
+def create_schedule(
+    request: Request,
+    session: Database,
+    login: AdminForm,
+    name: Annotated[str, Form()] = "",
+    first_date: Annotated[date | None, Form()] = None,
+    start_time: Annotated[str, Form()] = "",
+    every_weeks: Annotated[int, Form()] = 0,
+    window: Annotated[int, Form()] = 0,
+    hold_release: Annotated[bool, Form()] = False,
+    updates: Annotated[str, Form()] = "",
+    reboot: Annotated[str, Form()] = "",
+    size: Annotated[int, Form()] = 0,
+    first: Annotated[str, Form()] = "",
+    group: Annotated[list[str] | None, Form()] = None,
+    host: Annotated[list[str] | None, Form()] = None,
+) -> Response:
+    """Save a schedule. It does nothing until its exact servers are approved."""
+    groups, hosts = group or [], host or []
+    if (
+        every_weeks not in schedules.EVERY_WEEKS
+        or window not in schedules.WINDOWS
+        or updates not in patching.UPDATES
+        or reboot not in patching.REBOOT
+        or size not in patching.BATCH_SIZES
+        or not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", start_time)
+        or first_date is None
+        or not is_known(session, groups, hosts)
+    ):
+        raise HTTPException(400, "A choice, a time or a server isn't valid. Start again.")
+    nodes, _ = choices(session)
+    exact = [n.name for n in nodes if n.name in hosts or set(groups).intersection(n.groups)]
+    name, error = name.strip(), ""
+    if not 1 <= len(name) <= 80:
+        error = "Give the schedule a name of at most 80 characters."
+    elif not exact:
+        error = "Choose at least one group or server."
+    elif first and first not in exact:
+        error = f"{first} should go first, but it isn't one of the chosen servers."
+    if error:
+        return schedule_form(request, session, login, error)
+    schedule = Schedule(
+        name=name,
+        hosts=exact,
+        first_date=first_date,
+        start_time=start_time,
+        every_weeks=every_weeks,
+        window=window,
+        options={
+            "updates": updates,
+            "reboot": reboot,
+            "size": size,
+            "first": first or None,
+            "hold_release": hold_release,
+        },
+    )
+    session.add(schedule)
+    session.commit()
+    return RedirectResponse(f"/schedules/{schedule.id}", 303)
+
+
+def get_schedule(session: Session, schedule_id: int, lock: bool = False) -> Schedule:
+    schedule = session.get(Schedule, schedule_id, with_for_update=lock)
+    if schedule is None:
+        raise HTTPException(404, "This schedule doesn't exist any more.")
+    return schedule
+
+
+@app.get("/schedules/{schedule_id}")
+def show_schedule(
+    request: Request, session: Database, login: Viewer, schedule_id: int
+) -> HTMLResponse:
+    schedule = get_schedule(session, schedule_id)
+    options = schedule.options
+    known = {node.name for node in choices(session)[0]}
+    history = session.scalars(
+        select(Job).where(Job.schedule_id == schedule_id).order_by(Job.id.desc()).limit(20)
+    ).all()
+    return render(
+        request,
+        "schedule.html",
+        login,
+        schedule=schedule,
+        batches=patching.batches(schedule.hosts, options["first"], options["size"]),
+        missing=[host for host in schedule.hosts if host not in known],
+        upcoming=schedules.upcoming(schedule, get_settings().timezone),
+        patch_labels={**patching.UPDATES, **patching.REBOOT},
+        history=history,
+    )
+
+
+@app.post("/schedules/{schedule_id}/approve")
+def approve_schedule(
+    request: Request,
+    session: Database,
+    login: AdminForm,
+    schedule_id: int,
+    hosts: Annotated[str, Form()] = "",
+    checked: Annotated[bool, Form()] = False,
+) -> Response:
+    schedule = get_schedule(session, schedule_id, lock=True)
+    # A schedule can't be edited, but the form still proves what was on screen.
+    if hosts != ",".join(schedule.hosts):
+        raise HTTPException(409, "The list of servers has changed. Reload the page.")
+    if not checked:
+        raise HTTPException(400, "Tick the box to confirm that you have checked the servers.")
+    schedules.activate(schedule, login.user.username, get_settings().timezone)
+    o = schedule.options
+    detail = (
+        f"{schedule.name}: {patching.UPDATES[o['updates']]}, {patching.REBOOT[o['reboot']]}, "
+        f"every {schedule.every_weeks} weeks from {schedule.first_date} {schedule.start_time} "
+        f"on {hosts.replace(',', ', ')}"
+    )
+    security.audit(session, login.user.username, "schedule approved", detail, client_ip(request))
+    session.commit()
+    return RedirectResponse(f"/schedules/{schedule_id}", 303)
+
+
+@app.post("/schedules/{schedule_id}/pause")
+def pause_schedule(
+    request: Request, session: Database, login: OperatorForm, schedule_id: int
+) -> Response:
+    schedule = get_schedule(session, schedule_id, lock=True)
+    if schedule.enabled:
+        username = login.user.username
+        schedules.pause(schedule, f"Paused by {username}.")
+        security.audit(session, username, "schedule paused", schedule.name, client_ip(request))
+    session.commit()
+    return RedirectResponse(f"/schedules/{schedule_id}", 303)
+
+
+@app.post("/schedules/{schedule_id}/delete")
+def delete_schedule(
+    request: Request, session: Database, login: AdminForm, schedule_id: int
+) -> Response:
+    schedule = get_schedule(session, schedule_id, lock=True)
+    username = login.user.username
+    security.audit(session, username, "schedule deleted", schedule.name, client_ip(request))
+    session.delete(schedule)
+    session.commit()
+    return RedirectResponse("/schedules", 303)
+
+
 # --- Jobs --------------------------------------------------------------------
 
 
@@ -563,6 +749,7 @@ def show_job(request: Request, session: Database, login: Viewer, job_id: int) ->
         to_confirm=",".join(planned_hosts(session, job_id)),
         patch_labels={**patching.UPDATES, **patching.REBOOT},
         warnings=playbook.warnings if playbook else [],
+        windows=schedules.WINDOWS,
         active=job.status in ACTIVE,
         mine=job.requested_by == login.user.username,
         blockers=run_blockers(session, job) if job.status == JobStatus.QUEUED else [],
@@ -639,6 +826,9 @@ def confirm_run(
     job_id: int,
     hosts: Annotated[str, Form()] = "",
     checked: Annotated[bool, Form()] = False,
+    when: Annotated[str, Form()] = "now",
+    start: Annotated[str, Form()] = "",
+    window: Annotated[int, Form()] = 0,
 ) -> Response:
     job = get_job(session, job_id)
     username = login.user.username
@@ -650,9 +840,20 @@ def confirm_run(
         raise HTTPException(409, "The list of servers has changed. Start again.")
     if not job.check_mode and not checked:
         raise HTTPException(400, "Tick the box to confirm that you have checked the servers.")
-    if not jobs.confirm(session, job):
+    start_at = end_at = None
+    if job.options and when == "later":
+        if window not in schedules.WINDOWS:
+            raise HTTPException(400, "Choose how long new batches may start.")
+        try:
+            start_at = schedules.parse_start(start, get_settings().timezone)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        end_at = start_at + timedelta(hours=window)
+    if not jobs.confirm(session, job, start_at, end_at):
         raise HTTPException(409, "This run can't be started any more. Start again.")
     detail = f"{describe(job)} on {', '.join(names)}"
+    if start_at:
+        detail += f", from {format_time(start_at)} to {format_time(end_at)}"
     security.audit(session, username, "run confirmed", detail, client_ip(request))
     session.commit()
     return RedirectResponse(f"/jobs/{job_id}", 303)

@@ -34,7 +34,7 @@ from app.jobs import (
     recover,
 )
 from app.mock import mock_results, mock_run
-from app.models import HostStatus, Job, JobHost, JobKind, JobOutput, JobStatus, Node
+from app.models import HostStatus, Job, JobHost, JobKind, JobOutput, JobStatus, Node, now
 from app.results import store_results, store_run, sync_inventory
 from app.runner import (
     RunFailed,
@@ -101,6 +101,8 @@ def prepare_once(settings: Settings) -> bool:
         if job is None:
             return False
         job_id, playbook, selection, options = job.id, job.playbook, job.selection, job.options
+        # An admin approved the exact servers when they approved the schedule.
+        approved = job.schedule_id is not None
 
     def prepare() -> None:
         with tempfile.TemporaryDirectory(prefix="prepare-") as workdir:
@@ -121,11 +123,17 @@ def prepare_once(settings: Settings) -> bool:
         source = clean_output(source, settings)
         planned = any(row["status"] == HostStatus.PLANNED for row in rows)
         values = {"digest": digest, "source": source}
-        if planned:
+        if planned and approved:
+            values |= {"status": JobStatus.QUEUED, "confirmed_at": func.now()}
+        elif planned:
             values |= {"status": JobStatus.READY, "ready_at": func.now()}
+        elif all(row.get("idle") for row in rows):
+            values |= {"status": JobStatus.SUCCEEDED, "finished_at": func.now()}
         else:
-            error = "There is nothing to do on these servers. See the reason for each one."
+            error = "Nothing was patched. See the reason for each server."
             values |= {"status": JobStatus.FAILED, "error": error, "finished_at": func.now()}
+        for row in rows:
+            row.pop("idle", None)
         with transaction() as session:
             ids = {name: node_id for name, node_id in session.execute(select(Node.name, Node.id))}
             changed = session.execute(
@@ -187,8 +195,8 @@ def preview_patch(
             row["message"] = "The preview returned no result."
         elif report["boot_id"] == own_boot_id:
             row["message"] = "The GUI runs on this server, so update it by hand."
-        elif reason := patching.reason_to_leave_out(row["plan"]):
-            row["message"] = reason
+        elif reason := patching.reason_to_leave_out(row["plan"], options):
+            row["message"], row["idle"] = reason, True
         else:
             row["status"] = HostStatus.PLANNED
             planned.append(host)
@@ -271,7 +279,7 @@ def run_once(settings: Settings) -> bool:
         if job is None:
             return False
         job_id, playbook, check_mode, digest = job.id, job.playbook, job.check_mode, job.digest
-        options = job.options
+        options, end_at = job.options, job.end_at
         session.flush()
         rows = session.execute(
             select(Node.name, JobHost.batch)
@@ -309,7 +317,7 @@ def run_once(settings: Settings) -> bool:
                 return
             for batch in turns:
                 output.saved_at = 0  # Ask the database now whether someone pressed Stop.
-                if output.poll():
+                if output.poll() or (end_at and now() >= end_at):
                     return
                 persist(lambda session, batch=batch: start_batch(session, job_id, batch))
                 if stop.is_set():
@@ -372,6 +380,9 @@ def end_early(session: Session, job: Job, result: RunResult | None) -> None:
         if session.scalar(waiting.limit(1)):
             error += " The servers after it were not touched."
         finish(session, job.id, error)
+    elif job.end_at and now() >= job.end_at and not stop.is_set():
+        error = "The end time was reached. The servers that were left were not touched."
+        finish(session, job.id, error, JobStatus.CANCELLED)
     elif job.cancelled_by is None or stop.is_set():
         interrupt(session, job, "The worker was stopped before this job finished.")
     else:

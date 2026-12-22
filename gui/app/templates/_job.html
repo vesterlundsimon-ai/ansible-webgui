@@ -9,13 +9,16 @@
     <div><dt>Requested by</dt><dd>{{ job.requested_by }}</dd></div>
     <div><dt>Started</dt><dd>{{ job.started_at|time }}</dd></div>
     <div><dt>Duration</dt><dd>{{ job|duration }}</dd></div>
+    {% if job.end_at %}<div><dt>No new batch after</dt><dd>{{ job.end_at|time }}</dd></div>{% endif %}
+    {% if job.schedule %}<div><dt>Schedule</dt><dd><a href="/schedules/{{ job.schedule_id }}">{{ job.schedule.name }}</a></dd></div>{% endif %}
     {% if job.cancelled_by %}<div><dt>Stopped by</dt><dd>{{ job.cancelled_by }}</dd></div>{% endif %}
     {% if job.digest %}<div><dt>Version of the files</dt><dd class="mono" title="{{ job.digest }}">{{ job.digest[:12] }}{% if can_operate %} <a href="/jobs/{{ job.id }}/playbook">Playbook</a>{% endif %}</dd></div>{% endif %}
   </dl>
 
   {% if job.options and job.status in ("requested", "preparing") %}<p class="spaced">Reading the available updates from each server. This can take a few minutes, and nothing is installed.</p>{% endif %}
+  {% if job.start_at and job.status == "queued" %}<p class="spaced">This starts by itself at {{ job.start_at|time }} ({{ zone }}). If anything in <code>ansible/</code> changes before then, nothing is run. If the repositories get newer packages, those are installed.</p>{% endif %}
   {% if job.error %}<p class="alert spaced">{{ job.error }}</p>{% endif %}
-  {% if job.status == "cancelled" and job.started_at and not job.check_mode %}<p class="alert spaced">{% if job.options %}Patching was stopped between two batches. Servers marked “Not reached” were not touched.{% else %}This run was stopped partway, so some changes may already have been made.{% endif %}</p>{% endif %}
+  {% if job.status == "cancelled" and job.started_at and not job.check_mode %}<p class="alert spaced">{% if job.options %}It was stopped between two batches. Servers marked “Not reached” were not touched.{% else %}This run was stopped partway, so some changes may already have been made.{% endif %}</p>{% endif %}
   {% if still_locked %}
   <div class="alert spaced">
     <p>Nobody knows which tasks finished, so the servers it was working on stay locked. Look at them first. Then {% if is_admin %}unlock them:{% else %}ask an admin to unlock them.{% endif %}</p>
@@ -49,10 +52,20 @@
     <form method="post" action="/jobs/{{ job.id }}/confirm">
       {{ m.csrf(login) }}
       <input type="hidden" name="hosts" value="{{ to_confirm }}">
+      {% if job.options %}
+      <div class="stack">
+        <label class="check"><input type="radio" name="when" value="now" checked> Start now</label>
+        <label class="check"><input type="radio" name="when" value="later"> Start later</label>
+        <div class="filters later">
+          <label>Start ({{ zone }}) <input type="datetime-local" name="start"></label>
+          <label>Start no new batch after <select name="window">{% for hours in windows %}<option value="{{ hours }}"{% if hours == 4 %} selected{% endif %}>{{ hours }} hour{{ "s" if hours > 1 }}</option>{% endfor %}</select></label>
+        </div>
+      </div>
+      {% endif %}
       {% if not job.check_mode %}<label class="check"><input type="checkbox" name="checked" value="true" required> I have checked this list. {{ "Patch" if job.options else "Make real changes on" }} {{ "these servers" if hosts|length != 1 else "this server" }}.</label>{% endif %}
       <button{% if not job.check_mode %} class="danger"{% endif %}>{% if job.check_mode %}Start check{% else %}{{ "Patch" if job.options else "Run on" }} {{ hosts|length }} server{{ "s" if hosts|length != 1 }}{% endif %}</button>
     </form>
-    <p class="muted small">Start within 15 minutes, or the list has to be made again.</p>
+    <p class="muted small">Confirm within 15 minutes, or the list has to be made again.</p>
     {% else %}<p>Only {{ job.requested_by }} can confirm this run.</p>{% endif %}
   </section>
   {% endif %}

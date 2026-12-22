@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Schedules{% endblock %}
+{% block main %}
+<div class="title-row"><h1>Patch schedules</h1>{% if is_admin %}<a class="button" href="/schedules/new">New schedule</a>{% endif %}</div>
+<p class="muted">Times are in {{ zone }}.{% if can_operate %} To patch once at a chosen time, use <a href="/patch">Patch</a> and choose “Start later”.{% endif %}</p>
+
+<h2>Repeating</h2>
+{% if schedules %}
+<div class="table-wrap"><table>
+  <thead><tr><th>Schedule</th><th>Next run</th><th>Repeats</th><th class="num">Servers</th><th>Approved by</th></tr></thead>
+  <tbody>
+  {% for s in schedules %}
+  <tr><td><a href="/schedules/{{ s.id }}">{{ s.name }}</a></td>
+    <td>{% if s.enabled %}{{ s.next_at|time }}{% else %}<strong>{{ "Paused" if s.approved_at else "Not approved yet" }}</strong>{% if s.pause_reason %}<div class="muted small">{{ s.pause_reason }}</div>{% endif %}{% endif %}</td>
+    <td>{{ s.first_date.strftime("%A") }}, every {{ m.weeks(s.every_weeks) }}</td><td class="num">{{ s.hosts|length }}</td><td>{{ s.approved_by or "–" }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}<p class="empty">No schedules yet.</p>{% endif %}
+
+<h2>Planned once</h2>
+{% if planned %}
+<div class="table-wrap"><table>
+  <thead><tr><th>Start</th><th>Job</th><th>Confirmed by</th></tr></thead>
+  <tbody>{% for job in planned %}<tr><td>{{ job.start_at|time }}</td><td><a href="/jobs/{{ job.id }}">Job {{ job.id }}</a></td><td>{{ job.requested_by }}</td></tr>{% endfor %}</tbody>
+</table></div>
+{% else %}<p class="empty">Nothing is planned.</p>{% endif %}
+{% endblock %}

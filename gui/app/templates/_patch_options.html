@@ -1,0 +1,17 @@
+  {% include '_choose.html' %}
+  <fieldset class="card"><legend>What to do</legend>
+    {% for value, label in updates.items() %}<label class="check"><input type="radio" name="updates" value="{{ value }}"{% if loop.first %} checked{% endif %}> {{ label }}</label>{% endfor %}
+    <hr>
+    {% for value, label in reboot.items() %}<label class="check"><input type="radio" name="reboot" value="{{ value }}"{% if loop.first %} checked{% endif %}> {{ label }}</label>{% endfor %}
+  </fieldset>
+  <fieldset class="card"><legend>Order</legend>
+    <div class="filters">
+      <label>First, one server alone
+        <select name="first"><option value="">First by name</option>{% for n in nodes %}<option{% if n.name == chosen %} selected{% endif %}>{{ n.name }}</option>{% endfor %}</select>
+      </label>
+      <label>Then, servers at a time
+        <select name="size">{% for size in sizes %}<option{% if size == 3 %} selected{% endif %}>{{ size }}</option>{% endfor %}</select>
+      </label>
+    </div>
+    <p class="muted">If a server fails, the others in its batch are finished and the rest are not touched.</p>
+  </fieldset>

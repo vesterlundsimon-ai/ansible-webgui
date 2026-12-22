@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from enum import StrEnum
 from typing import Any
 
@@ -176,10 +176,40 @@ class Job(Base):
     cancelled_by: Mapped[str | None]
     # Only for patching: {"updates": ..., "reboot": ..., "size": ..., "first": ...}
     options: Mapped[dict[str, Any] | None]
+    # Don't start before, and start no new batch after. Null means at once, and no limit.
+    start_at: Mapped[datetime | None]
+    end_at: Mapped[datetime | None]
+    schedule_id: Mapped[int | None] = mapped_column(
+        ForeignKey("schedules.id", ondelete="SET NULL"), index=True
+    )
+    schedule: Mapped["Schedule | None"] = relationship()
 
     hosts: Mapped[list["JobHost"]] = relationship(
         back_populates="job", cascade="all, delete-orphan", passive_deletes=True
     )
+
+
+class Schedule(Base):
+    """Patching that repeats. An admin approves the exact servers once."""
+
+    __tablename__ = "schedules"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str]
+    # Exact names. A server that joins a group later is not added.
+    hosts: Mapped[list[str]]
+    options: Mapped[dict[str, Any]]
+    # Local time, in the time zone of the GUI. The date also decides the weekday.
+    first_date: Mapped[date]
+    start_time: Mapped[str]
+    every_weeks: Mapped[int]
+    window: Mapped[int]
+
+    enabled: Mapped[bool] = mapped_column(default=False)
+    approved_by: Mapped[str | None]
+    approved_at: Mapped[datetime | None]
+    pause_reason: Mapped[str | None]
+    next_at: Mapped[datetime | None]
 
 
 class HostStatus(StrEnum):

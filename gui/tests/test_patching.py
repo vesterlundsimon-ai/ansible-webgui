@@ -75,10 +75,12 @@ def test_plan_warnings():
 
 def test_a_server_that_only_needs_a_reboot_is_not_left_out():
     found = report(results=[], reboot_reasons=["glibc"])
-    assert patching.reason_to_leave_out(patching.make_plan(found, OPTIONS, "9.5")) is None
+    assert patching.reason_to_leave_out(patching.make_plan(found, OPTIONS, "9.5"), OPTIONS) is None
     never = {**OPTIONS, "reboot": "never"}
-    assert patching.reason_to_leave_out(patching.make_plan(found, never, "9.5"))
-    assert patching.reason_to_leave_out(patching.make_plan(report(results=[]), OPTIONS, "9.5"))
+    assert patching.reason_to_leave_out(patching.make_plan(found, never, "9.5"), never)
+    assert patching.reason_to_leave_out(
+        patching.make_plan(report(results=[]), OPTIONS, "9.5"), OPTIONS
+    )
 
 
 def test_batches_start_with_one_server():
@@ -184,7 +186,7 @@ def test_a_batch_without_a_result_stays_locked(servers, settings, log_in_as, mon
 
 def test_nothing_to_do(servers, settings, log_in_as):  # noqa: F811
     page = ask(log_in_as(Role.OPERATOR), settings, host=["mock-web02", "mock-app05"])
-    assert job().status == "failed" and "nothing to do" in job().error
+    assert job().status == "failed" and "Nothing was patched" in job().error
     assert "Nothing to install." in log_in_as(Role.VIEWER).get(page).text
 
 

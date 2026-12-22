@@ -1,6 +1,6 @@
 """The job queue. It lives in PostgreSQL, so no separate broker is needed."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
@@ -88,7 +88,9 @@ def claim_preparation(session: Session) -> Job | None:
     return job
 
 
-def confirm(session: Session, job: Job) -> bool:
+def confirm(
+    session: Session, job: Job, start_at: datetime | None = None, end_at: datetime | None = None
+) -> bool:
     """Queue a prepared run. Returns False when it is too late or already done."""
     result = session.execute(
         update(Job)
@@ -97,7 +99,7 @@ def confirm(session: Session, job: Job) -> bool:
             Job.status == JobStatus.READY,
             Job.ready_at > now() - CONFIRM_WITHIN,
         )
-        .values(status=JobStatus.QUEUED, confirmed_at=now())
+        .values(status=JobStatus.QUEUED, confirmed_at=now(), start_at=start_at, end_at=end_at)
     )
     return result.rowcount == 1
 
@@ -108,11 +110,21 @@ def claim_run(session: Session) -> Job | None:
     blocked = set(session.scalars(select(HostLock.node_id)))
     waiting = session.scalars(
         select(Job)
-        .where(Job.kind == JobKind.PLAYBOOK, Job.status == JobStatus.QUEUED)
-        .order_by(Job.confirmed_at, Job.id)
+        .where(
+            Job.kind == JobKind.PLAYBOOK,
+            Job.status == JobStatus.QUEUED,
+            or_(Job.start_at.is_(None), Job.start_at <= now()),
+        )
+        .order_by(func.greatest(Job.confirmed_at, Job.start_at), Job.id)
         .with_for_update()
     ).all()
     for job in waiting:
+        if job.end_at and job.end_at <= now():
+            # For example because the GUI was down, or the servers were in use.
+            job.status, job.finished_at = JobStatus.FAILED, now()
+            job.error = "Nothing was run, because the end time passed before it could start."
+            _settle_hosts(session, job.id, HostStatus.SKIPPED)
+            continue
         planned = (JobHost.job_id == job.id, JobHost.status == HostStatus.PLANNED)
         nodes = set(session.scalars(select(JobHost.node_id).where(*planned)))
         if nodes and nodes.isdisjoint(blocked):
@@ -165,7 +177,14 @@ def finish(
         .where(Job.id == job_id, Job.status == JobStatus.RUNNING)
         .values(status=status, finished_at=now(), error=error)
     )
-    unfinished = HostStatus.UNKNOWN if status == JobStatus.INTERRUPTED else HostStatus.SKIPPED
+    interrupted = status == JobStatus.INTERRUPTED
+    _settle_hosts(session, job_id, HostStatus.UNKNOWN if interrupted else HostStatus.SKIPPED)
+    if not interrupted:
+        release_hosts(session, job_id)
+
+
+def _settle_hosts(session: Session, job_id: int, unfinished: HostStatus) -> None:
+    """Give a final status to the servers that have none yet."""
     for old, new in (
         (HostStatus.RUNNING, unfinished),
         (HostStatus.PLANNED, HostStatus.SKIPPED),
@@ -175,8 +194,6 @@ def finish(
             .where(JobHost.job_id == job_id, JobHost.status == old)
             .values(status=new, at=now())
         )
-    if status != JobStatus.INTERRUPTED:
-        release_hosts(session, job_id)
 
 
 def interrupt(session: Session, job: Job, reason: str) -> None:

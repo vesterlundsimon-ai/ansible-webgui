@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}{{ schedule.name }}{% endblock %}
+{% block main %}
+{% set s = schedule %}
+<p><a href="/schedules">All schedules</a></p>
+<h1>{{ s.name }}</h1>
+{% if s.pause_reason %}<p class="alert">Paused. {{ s.pause_reason }}</p>{% endif %}
+{% if missing %}<p class="alert">No longer in the inventory: {{ missing|join(", ") }}. A run would fail, so make a new schedule.</p>{% endif %}
+<dl class="facts card">
+  <div><dt>Status</dt><dd>{% if s.enabled %}Active{% elif s.approved_at %}<strong>Paused</strong>{% else %}<strong>Not approved yet</strong>{% endif %}</dd></div>
+  <div><dt>Repeats</dt><dd>{{ s.first_date.strftime("%A") }} at {{ s.start_time }}, every {{ m.weeks(s.every_weeks) }}</dd></div>
+  <div><dt>No new batch after</dt><dd>{{ s.window }} hour{{ "s" if s.window > 1 }}</dd></div>
+  <div><dt>Updates</dt><dd>{{ patch_labels[s.options.updates] }}</dd></div>
+  <div><dt>Reboot</dt><dd>{{ patch_labels[s.options.reboot] }}</dd></div>
+  <div><dt>Newer minor releases</dt><dd>{{ "Leave the server out" if s.options.hold_release else "Install" }}</dd></div>
+  <div><dt>Next dates ({{ zone }})</dt><dd>{% for moment in upcoming %}<div>{{ moment|time }}</div>{% endfor %}</dd></div>
+  {% if s.approved_by %}<div><dt>Approved by</dt><dd>{{ s.approved_by }}, {{ s.approved_at|time }}</dd></div>{% endif %}
+</dl>
+
+<h2>Servers ({{ s.hosts|length }})</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th>Batch</th><th>Servers</th></tr></thead>
+  <tbody>{% for batch in batches %}<tr><td>{{ loop.index }}</td><td class="mono">{{ batch|join(", ") }}</td></tr>{% endfor %}</tbody>
+</table></div>
+<p class="muted">Servers that join a group later are not added. Servers with nothing to install are left out of a run, and the batches close up.</p>
+
+{% if not s.enabled and is_admin %}
+<section class="card spaced confirm">
+  <h2>{{ "Resume" if s.approved_at else "Approve" }} this schedule?</h2>
+  <p>These servers are patched on the dates above <strong>without anyone looking at the packages first</strong>, and they reboot if that is needed and allowed. A run stops at the first failure, and then the schedule pauses.</p>
+  <form method="post" action="/schedules/{{ s.id }}/approve">
+    {{ m.csrf(login) }}
+    <input type="hidden" name="hosts" value="{{ s.hosts|join(',') }}">
+    <label class="check"><input type="checkbox" name="checked" value="true" required> I have checked the servers and the dates. Patch them automatically.</label>
+    <button class="danger">{{ "Resume" if s.approved_at else "Approve" }}</button>
+  </form>
+</section>
+{% elif not s.approved_at %}<p>An admin has to approve this schedule.</p>{% endif %}
+
+<div class="inline spaced">
+{% if s.enabled and can_operate %}<form method="post" action="/schedules/{{ s.id }}/pause">{{ m.csrf(login) }}<button class="secondary">Pause</button></form>{% endif %}
+{% if is_admin %}<form method="post" action="/schedules/{{ s.id }}/delete">{{ m.csrf(login) }}<button class="secondary">Delete</button></form>{% endif %}
+</div>
+{% if s.enabled %}<p class="muted">Pausing or deleting doesn't stop a run that has already started. Stop that on its own page.</p>{% endif %}
+
+<h2>Runs</h2>
+{% if history %}
+<div class="table-wrap"><table>
+  <thead><tr><th>Job</th><th>Time</th><th>Result</th></tr></thead>
+  <tbody>{% for job in history %}<tr><td><a href="/jobs/{{ job.id }}">{{ job.id }}</a></td><td>{{ job.created_at|time }}</td><td>{{ m.job_status(job) }}{% if job.error %}<div class="muted small">{{ job.error }}</div>{% endif %}</td></tr>{% endfor %}</tbody>
+</table></div>
+{% else %}<p class="empty">It hasn't run yet.</p>{% endif %}
+{% endblock %}
